@@ -8,6 +8,11 @@ All notable changes to IGL are documented here. Format follows
 
 ### Added
 
+- Standalone GovGate MCP connector (`govgate/`) with provider adapters for
+  identity/delegation and human proofing, per-request regulator catalog
+  resolution, scope and assurance enforcement, and a hash-chained audit log.
+  Provider-specific id-me.ai contracts that still need confirmation are marked
+  TODO.
 - `igl/mcp`: `govern(client, options)` wraps any MCP client and
   `governHandler(handler, options)` any server-side `tools/call` handler, with
   no dependency on the MCP SDK. Each call is identified, bounded, intended and
