@@ -1,0 +1,16 @@
+{
+  "name": "govgate-connector",
+  "version": "1.0.0",
+  "description": "Identity, delegation, regulator-catalog, and audit-chain MCP gate.",
+  "runtime": {
+    "command": "node",
+    "args": ["server.js"],
+    "minimum_node_version": "18"
+  },
+  "tools": [
+    "verify_identity_and_delegation",
+    "resolve_applicable_regimes",
+    "evaluate_action",
+    "verify_audit_chain"
+  ]
+}
