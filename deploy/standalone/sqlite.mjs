@@ -25,7 +25,14 @@ export function openDatabase(path) {
     },
     async batch(statements) { return transaction(sqlite, () => statements.map(s => s.executeSync())); }
   };
-  return { sqlite, db };
+  let tail=Promise.resolve();
+  const requestLock=(_key,fn)=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};
+  const asyncTransaction=async fn=>{
+    sqlite.exec("BEGIN IMMEDIATE");
+    try{const result=await fn();sqlite.exec("COMMIT");return result;}
+    catch(error){sqlite.exec("ROLLBACK");throw error;}
+  };
+  return {sqlite,db,transaction:asyncTransaction,requestLock,async close(){await tail;sqlite.close();}};
 }
 export function transaction(sqlite, fn) {
   sqlite.exec("BEGIN IMMEDIATE");

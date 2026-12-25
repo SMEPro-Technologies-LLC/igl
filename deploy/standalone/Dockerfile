@@ -2,6 +2,8 @@ FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production IGL_ENV=production HOST=0.0.0.0 PORT=8801 IGL_DATABASE=/data/igl.sqlite IGL_BEHIND_TLS_PROXY=1
 COPY --chown=node:node package.json ./
+COPY --chown=node:node deploy/standalone/package*.json deploy/standalone/
+RUN npm ci --prefix deploy/standalone --omit=dev --ignore-scripts --no-audit --no-fund
 COPY --chown=node:node platform/api/schema.sql platform/api/schema.sql
 COPY --chown=node:node platform/api/src platform/api/src
 COPY --chown=node:node govgate/server.js govgate/server.js

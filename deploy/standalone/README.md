@@ -1,7 +1,7 @@
 # Independently deployable IGL Runtime
 
-This distribution uses Node 24 and its SQLite driver, with no new npm runtime
-dependencies. It mounts the existing platform API service and schema plus
+This distribution uses Node 24. Single-instance deployment uses its SQLite
+driver; the shared PostgreSQL deployment uses the pinned pg driver. It mounts the existing platform API service and schema plus
 protected execution gateway in a customer-controlled process. It does not
 replace the IGL language, provisioning service, hosted Cloudflare API, or IOS+.
 
@@ -58,7 +58,8 @@ for exact operations and boundaries. Catalog is re-read on admission.
 
 ## Operations
 
-- One container/one writable database; no multi-replica deployment on SQLite.
+- SQLite remains a one-container/one-writer profile. For multiple replicas,
+  use the separate PostgreSQL profile below.
 - Backup with SQLite backup tooling, including consistent state under WAL.
   Keep signing secrets independent from backups. Validate restore before use.
 - Graceful shutdown drains background platform tasks. No side-effect retries
@@ -168,3 +169,138 @@ Container builds use an allowlisted Docker context so local secret files and
 database snapshots are not sent to the build. Customer credential isolation,
 network enforcement, external service configuration and sustained load,
 disaster-recovery and security testing still require target infrastructure.
+
+## Shared PostgreSQL and high availability
+
+Use PostgreSQL 17 with a **fenced, writable, stable primary endpoint**, synchronous
+replication/durable commit and automated failover supplied by your database
+platform (for example the customer's managed multi-AZ PostgreSQL service). The
+runtime does not elect, promote, or fence production database nodes. Do not
+point it at a read-only endpoint or an asynchronous replica. Do not silently
+downgrade to asynchronous replication on a failed standby. Define and test the
+provider's recovery-point/recovery-time guarantees before enabling protected
+operations. Maintaining redundancy after promotion is a database operations
+responsibility; a second runtime is not a second database.
+
+1. Install the PostgreSQL driver with `npm ci --prefix deploy/standalone --omit=dev`.
+2. Create a new dedicated PostgreSQL database and a schema-owner migration role.
+   Mount the verified PostgreSQL CA certificate and connection URL as secrets;
+   the URL must not include SSL-disabling overrides. Initialize the new schema
+   once, using the migration role (not the serving role):
+   ```sh
+   IGL_POSTGRES_URL_FILE=/secure/owner-url \
+   IGL_POSTGRES_CA_FILE=/secure/postgres-ca.pem \
+   node deploy/standalone/postgres-migrate.mjs
+   ```
+3. Create a distinct serving role with CONNECT, USAGE on the dedicated schema,
+   SELECT/INSERT/UPDATE/DELETE on runtime application tables and SELECT-only on
+   runtime_storage_schema. Explicitly revoke UPDATE/DELETE/TRUNCATE on policies,
+   audit_events and runtime_approvals, and deny schema ownership, DDL, replication,
+   superuser and BYPASSRLS. Ensure no untrusted role can CREATE in the search path.
+   Never distribute database credentials to agents. Migrations run separately
+   from the serving runtime; SQLite databases are **not** implicitly imported.
+   An existing tenant migration needs an authorized export/import plan and
+   reconciliation of audit hashes, signer and pending grants before cutover.
+4. Create the same signing and bootstrap secret files described above, plus
+   `secrets/postgres-url` (serving role URL) and `secrets/postgres-ca.pem`.
+   All replicas must use identical signer, policy catalog, issuer bindings and
+   reviewed connector versions. Restrict and drain replicas before changing
+   authority configuration; use a coordinated maintenance procedure for
+   signer rotation (the PostgreSQL serving profile refuses rotation).
+   ```sh
+   docker compose -f compose.postgres.yml up -d --build
+   curl --fail http://127.0.0.1:8801/v1/runtime/ready
+   curl --fail http://127.0.0.1:8802/v1/runtime/ready
+   ```
+   Deploy across independent availability zones/hosts behind a TLS reverse
+   proxy/load balancer that routes only to healthy replicas. This Compose
+   file demonstrates two replicas on one host; it does not supply a
+   multi-zone load balancer or PostgreSQL cluster. Provision those separately.
+
+The adapter reuses the same platform and gateway schema, tenant operations,
+identity graph, policy and receipt code. PostgreSQL session advisory locks
+serialize requests for each tenant across replicas, including the audit chain
+and legacy platform mutations; authentication independently validates the
+tenant. Use session-affinity-aware database connectivity (not a
+transaction-pooling proxy). Database transactions commit grant consumption
+and admission evidence before external execution. A conditional grant
+consumption update and destination idempotency protect against concurrent or
+replayed dispatch. A database connection lost during a request is not replaced
+mid-request. A browser/client must not blindly retry dispatch; query execution
+state and use read-only reconciliation for abandoned or uncertain outcomes.
+
+Health/readiness confirms the database is writable and the signing identity is
+active. If the writer is unavailable, operations fail closed; pooled connections
+reconnect on subsequent requests. Monitor connection errors, lock timeouts,
+dispatching/unverified work, synchronous replication health, storage, backups
+and signer validity. Use managed encrypted PITR/backups and test restore/fencing
+in a separate environment. The SQLite backup tooling is not a PostgreSQL backup
+tool. SQL append-only triggers defend against application-role mutations; the
+database owner is still trusted. Retain external signed receipt checkpoints.
+
+### Physical failover acceptance
+
+`CI=true bash deploy/standalone/postgres-ha-smoke.sh` creates a disposable
+PostgreSQL primary and physical streaming standby, requires synchronous
+`remote_apply`, runs the whole platform/gateway lifecycle, and runs two
+independent runtime processes/connections against a synthetic WellReporter
+destination. It fences the original primary, promotes the standby, switches
+the test writer proxy and validates receipt persistence, audit continuity,
+cross-replica idempotency and rejection of a consumed grant without restarting
+the runtime replicas. It destroys the temporary cluster after the run. This
+tests controlled promotion and reconnection, not a production provider's
+automated failover, cross-zone infrastructure or time-to-recovery SLA.
+
+## Independently deployed WellReporter staging (synthetic only)
+
+The existing destination contract is reused by a separate TLS service; it does
+not connect to a government endpoint, use real operator records, or transmit
+real filings. Prepare a synthetic report version offline; the runtime action
+`production_report.submit` requires separate delegated authority, policy,
+independent human approval and a valid signed invocation. An already prepared
+report does not confer submission authority. The destination stores immutable
+report versions, checks operator/period/source lease, pins the IGL signer,
+uses separate write and read credentials, and records one synthetic filing per
+tenant/report/version. Verification retrieves the stored observed state.
+
+After provisioning the synthetic tenant, create an operator-controlled fixture
+JSON (only synthetic values, actual local tenant and public key):
+```json
+{
+  "tenantId": "<synthetic tenant ID>",
+  "connectorId": "wellreporter",
+  "signerId": "<IGL signer ID>",
+  "publicKey": "<base64 DER SPKI public key from /v1/runtime/trust>",
+  "reports": [{
+    "id": "synthetic-november", "version": "v3",
+    "operatorId": "synthetic-operator", "period": "2026-11",
+    "leaseId": "lease-a", "sourceLeaseIds": ["lease-a", "lease-a"]
+  }]
+}
+```
+Save it to `secrets/wellreporter-fixture.json`, generate **distinct** 32+ character
+write/read token files (not real connector credentials), and provision a TLS
+certificate/key valid for the staging hostname from a trusted staging CA.
+Files must be readable by the service UID, not agents. Start the destination
+on the isolated staging network:
+```sh
+docker compose -f compose.wellreporter-staging.yml up -d --build
+```
+Install a tenant-scoped connector manifest with action
+`production_report.submit`, resourceType `production_report`, strict
+`operatorId`/ `period` parameters, reviewed staging-only applicability,
+`requiresSignedInvocation: true`, and HTTPS submit/verify endpoints
+`/submit` and `/verify`. Trust the staging CA in the runtime's TLS trust store;
+never disable certificate validation. Reference separate credential files
+through `credentialEnv` and `verifyCredentialEnv`. Provision trusted issuer
+workload/person bindings and subject proofing under the existing P0 controls.
+Ensure the agent has no path or credential to the destination write API.
+Use the existing execution/review/grant/dispatch/verify APIs, not raw writes.
+
+**Actual WellReporter enterprise staging is not configured by this profile.**
+To activate it, obtain an authorized staging hostname, reviewed API and version
+contract, identity issuer/proofing bindings, isolated account/tenant, separate
+scoped read/write credential references, and confirmation the destination
+enforces the pinned signed invocation and idempotency. The real adapter must
+be contract-tested against that environment before enabling it; if its API
+differs, extend the existing connector rather than assuming compatibility.

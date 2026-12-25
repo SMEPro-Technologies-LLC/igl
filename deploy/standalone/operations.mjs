@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, chmodSync, existsSync, readFileSync, re
 import { dirname, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { transaction } from "./sqlite.mjs";
+
 
 export function acquireWriter(path){
   if(path===":memory:")return ()=>{};
@@ -15,25 +15,29 @@ export function acquireWriter(path){
   catch{lock.close();throw new Error("IGL database already has an active writer; refusing a second runtime");}
   return ()=>{lock.exec("ROLLBACK");lock.close();};
 }
-export function registerSigner(sqlite,signer,{rotate=false}={}){
+export async function registerSigner(db,transaction,signer,{rotate=false}={}){
   const now=new Date().toISOString();
-  transaction(sqlite,()=>{
-    const existing=sqlite.prepare("SELECT * FROM runtime_signing_keys WHERE signer_id=?").get(signer.id);
-    const active=sqlite.prepare("SELECT * FROM runtime_signing_keys WHERE retired_at IS NULL").get();
+  await transaction(async()=>{
+    const existing=await db.prepare("SELECT * FROM runtime_signing_keys WHERE signer_id=?").bind(signer.id).first();
+    const active=await db.prepare("SELECT * FROM runtime_signing_keys WHERE retired_at IS NULL").first();
     if(existing){
       if(existing.public_key!==signer.pub()||existing.retired_at)throw new Error("Signer ID reused or retired; provision a new unique key ID");
       return;
     }
     if(active&&!rotate)throw new Error("Signer change requires explicit rotation authorization");
-    if(active)sqlite.prepare("UPDATE runtime_signing_keys SET retired_at=? WHERE signer_id=?").run(now,active.signer_id);
-    sqlite.prepare("INSERT INTO runtime_signing_keys VALUES (?,?,?,NULL)").run(signer.id,signer.pub(),now);
+    if(active)await db.prepare("UPDATE runtime_signing_keys SET retired_at=? WHERE signer_id=?").bind(now,active.signer_id).run();
+    await db.prepare("INSERT INTO runtime_signing_keys VALUES (?,?,?,NULL)").bind(signer.id,signer.pub(),now).run();
   });
 }
-export function trustKeys(sqlite){
-  return sqlite.prepare("SELECT signer_id AS signerId,public_key AS publicKey,activated_at AS activatedAt,retired_at AS retiredAt FROM runtime_signing_keys ORDER BY activated_at,signer_id").all();
+export async function trustKeys(db){
+  return (await db.prepare("SELECT signer_id AS signerId,public_key AS publicKey,activated_at AS activatedAt,retired_at AS retiredAt FROM runtime_signing_keys ORDER BY activated_at,signer_id").all()).results;
 }
-export function readiness(sqlite,signer){
-  try{const r=sqlite.prepare("SELECT signer_id FROM runtime_signing_keys WHERE retired_at IS NULL").get();return r?.signer_id===signer.id&&sqlite.prepare("SELECT 1 AS ok").get().ok===1;}catch{return false;}
+export async function readiness(db,signer){
+  try{
+    if(db.dialect==="postgres"&&(await db.prepare("SELECT pg_is_in_recovery() AS standby").first()).standby)return false;
+    const r=await db.prepare("SELECT signer_id FROM runtime_signing_keys WHERE retired_at IS NULL").first();
+    return r?.signer_id===signer.id;
+  }catch{return false;}
 }
 async function fileHash(path){
   const h=createHash("sha256");for await(const c of createReadStream(path))h.update(c);return h.digest("hex");

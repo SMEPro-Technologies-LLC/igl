@@ -20,3 +20,6 @@
 !deploy/standalone/*.mjs
 !deploy/standalone/admin.html
 !deploy/standalone/admin.css
+
+!deploy/standalone/package.json
+!deploy/standalone/package-lock.json

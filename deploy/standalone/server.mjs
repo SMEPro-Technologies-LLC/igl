@@ -25,13 +25,19 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
   const vault=config.IGL_SIGNER_MODE==="vault";
   if(vault&&signingPem)throw new Error("Configure either Vault signing or a local signing key, never both");
   if(config.IGL_ENV==="production" && ((!signingPem&&!vault) || typeof bootstrap!=="string" || bootstrap.length<32)) throw new Error("Production requires a persistent Ed25519 signing key and bootstrap secret >=32 characters");
-  if(dbPath!==":memory:")mkdirSync(dirname(dbPath),{recursive:true,mode:0o700});
+  const storage=config.IGL_STORAGE||"sqlite";
+  if(!["sqlite","postgres"].includes(storage))throw new Error("Unsupported runtime storage");
+  if(storage==="postgres"&&!test&&config.IGL_ENV==="production"&&config.IGL_POSTGRES_MIGRATE==="1")throw new Error("Run postgres-migrate.mjs with a separate migration credential");
+  if(storage==="postgres"&&(!signingPem&&!vault))throw new Error("PostgreSQL replicas require a common persistent signing key");
+  if(storage==="postgres"&&config.IGL_ALLOW_SIGNER_ROTATION==="1")throw new Error("Drain replicas and rotate signing keys using a controlled maintenance procedure");
+  if(storage==="sqlite"&&dbPath!==":memory:")mkdirSync(dirname(dbPath),{recursive:true,mode:0o700});
   const oidc=loadOidc(config.IGL_OIDC_FILE);
   if(config.IGL_REQUIRE_OIDC==="1"&&!oidc)throw new Error("Trusted issuer configuration is required");
-  const unlock=acquireWriter(dbPath);
-  let sqlite, db;
+  const unlock=storage==="sqlite"?acquireWriter(dbPath):()=>{};
+  let store;
   try {
-  ({sqlite,db}=openDatabase(dbPath));
+  store=storage==="postgres"?await (await import("./postgres.mjs")).openPostgres(config,{test}):openDatabase(dbPath);
+  const {sqlite,db}=store;
   const env={...config,DB:db,SIGNING_KEY_PEM:signingPem,BOOTSTRAP_TOKEN:bootstrap,RUNTIME_STANDALONE:true,RUNTIME_OIDC:oidc,RUNTIME_REQUIRE_OIDC:config.IGL_REQUIRE_OIDC==="1"};
   const signer=vault?await loadVaultSigner(config,{test}):await loadSigner(env,db);
   env.RUNTIME_SIGNER=signer;
@@ -46,12 +52,11 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
     if (config.IGL_ENV==="production"&&(!oidc||!env.RUNTIME_REQUIRE_OIDC))throw new Error("Production protected connectors require trusted issuer access tokens");
     if(config.IGL_ENV==="production"&&[...connectors.values()].some(c=>!c.requiresSignedInvocation))throw new Error("Production connectors must enforce destination-side signed invocation");
   }
-  registerSigner(sqlite,signer,{rotate:config.IGL_ALLOW_SIGNER_ROTATION==="1"});
-  const gateway=createGateway({sqlite,db,env,signer,connectors,catalogPath:config.IGL_CATALOG_FILE,proof:proof??(who=>proofSubject(who,proofConfig))});
-  const expireContext=()=>sqlite.prepare("DELETE FROM runtime_context_refs WHERE expires_at<=?").run(Date.now());
-  expireContext();
-  const pending=new Set();
-  const ctx={runtimeMcp:createRuntimeMcp(gateway,{requireOidc:env.RUNTIME_REQUIRE_OIDC}),waitUntil(promise){const p=Promise.resolve(promise);pending.add(p);p.catch(()=>console.error("Background task failed")).finally(()=>pending.delete(p));}};
+  await store.requestLock("runtime-signers",()=>registerSigner(db,store.transaction,signer,{rotate:config.IGL_ALLOW_SIGNER_ROTATION==="1"}));
+  const gateway=createGateway({db,transaction:store.transaction,env,signer,connectors,catalogPath:config.IGL_CATALOG_FILE,proof:proof??(who=>proofSubject(who,proofConfig))});
+  const expireContext=()=>store.requestLock("runtime-cleanup",()=>db.prepare("DELETE FROM runtime_context_refs WHERE expires_at<=?").bind(Date.now()).run());
+  await expireContext();
+  const runtimeMcp=createRuntimeMcp(gateway,{requireOidc:env.RUNTIME_REQUIRE_OIDC});
   const server=createServer({requestTimeout:30_000,headersTimeout:10_000,maxHeaderSize:16_384},async (req,res)=>{
     const requestId=uuid(); let response;
     try {
@@ -61,25 +66,35 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
       const url=new URL(req.url,"http://localhost");
       if(url.origin!=="http://localhost")throw new ApiError(400,"Invalid request target","Use an origin-form request");
       const request=new Request(url,{method:req.method,headers:req.headers,body:["GET","HEAD"].includes(req.method)?undefined:Buffer.concat(parts)});
+      const pending=new Set();
+      const ctx={runtimeMcp,waitUntil(promise){const p=Promise.resolve(promise);pending.add(p);p.catch(()=>console.error("Background task failed")).finally(()=>pending.delete(p));}};
+      // The header selects a lock, not authority; existing authentication independently validates it.
+      const tenant=["/admin/bootstrap","/sandbox/signup","/oauth/token"].includes(url.pathname)?null:request.headers.get("x-igl-tenant-id");
+      await store.requestLock(tenant?"tenant:"+tenant:"runtime-bootstrap",async()=>{
+      try {
+      const ready=await readiness(db,signer);
+      if(!ready){response=json({status:"not_ready"},503);return;}
       const assets={"/runtime/admin":["admin.html","text/html; charset=utf-8"],"/runtime/admin.css":["admin.css","text/css; charset=utf-8"],"/runtime/admin-ui.mjs":["admin-ui.mjs","text/javascript; charset=utf-8"]};
       if(request.method==="GET"&&Object.hasOwn(assets,url.pathname)){
         const [file,type]=assets[url.pathname];
         response=new Response(readFileSync(new URL(file,import.meta.url)),{headers:{"content-type":type,"content-security-policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'","referrer-policy":"no-referrer"}});
       }
-      else if(request.method==="GET"&&url.pathname==="/v1/runtime/ready"){const ready=readiness(sqlite,signer);response=json({status:ready?"ready":"not_ready"},ready?200:503);}
-      else if(request.method==="GET"&&url.pathname==="/v1/runtime/trust")response=json({keys:trustKeys(sqlite)});
+      else if(request.method==="GET"&&url.pathname==="/v1/runtime/ready"){response=json({status:"ready"});}
+      else if(request.method==="GET"&&url.pathname==="/v1/runtime/trust")response=json({keys:await trustKeys(db)});
       else if(request.method==="GET"&&url.pathname==="/v1/runtime/openapi.json")response=json(JSON.parse(readFileSync(new URL("../../gateway/openapi.json",import.meta.url),"utf8")));
-      else if(request.method==="GET"&&url.pathname==="/v1/runtime/capabilities")response=json({profile:"standalone",apiVersion:"1.0.0",features:["governed-execution","delegations","named-and-role-approvals","signed-grants","independent-verification","mcp","trusted-issuers","key-history","exclusive-writer","permissioned-execution-context","tenant-admin","review-queue"],storage:"single-instance-sqlite",openapi:"/v1/runtime/openapi.json"});
+      else if(request.method==="GET"&&url.pathname==="/v1/runtime/capabilities")response=json({profile:"standalone",apiVersion:"1.0.0",features:["governed-execution","delegations","named-and-role-approvals","signed-grants","independent-verification","mcp","trusted-issuers","key-history",storage==="postgres"?"shared-postgresql":"exclusive-writer","permissioned-execution-context","tenant-admin","review-queue"],storage:storage==="postgres"?"shared-postgresql":"single-instance-sqlite",openapi:"/v1/runtime/openapi.json"});
       else response=await gateway(request) || await worker.fetch(request,env,ctx);
-    } catch(error){ if(!(error instanceof ApiError)) console.error("Runtime request failed",requestId); response=problem(error instanceof ApiError?error:{status:500},requestId,req.url);}
+      } finally {while(pending.size)await Promise.allSettled([...pending]);}
+      });
+    } catch(error){ if(!(error instanceof ApiError)) console.error("Runtime request failed",requestId); response=problem(error instanceof ApiError?error:{status:storage==="postgres"&&(!error.code||error.code?.startsWith("08")||["ECONNREFUSED","ECONNRESET","57P01","57P02","57P03","57014","55P03"].includes(error.code))?503:500},requestId,req.url);}
     const headers=Object.fromEntries(response.headers);
     res.writeHead(response.status,{...headers,"x-content-type-options":"nosniff","cache-control":"no-store"});
     res.end(Buffer.from(await response.arrayBuffer()));
   });
   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,host,resolve);});
-  const cleanup=setInterval(()=>{try{expireContext();}catch{console.error("Runtime retention cleanup failed");}},60_000);cleanup.unref();
-  return {server,sqlite,db,signer,baseUrl:"http://"+(host.includes(":")?"["+host+"]":host)+":"+server.address().port,async close(){clearInterval(cleanup);await new Promise(resolve=>server.close(resolve));await Promise.allSettled([...pending]);sqlite.close();unlock();}};
-  } catch(error){sqlite?.close();unlock();throw error;}
+  const cleanup=setInterval(()=>{expireContext().catch(()=>console.error("Runtime retention cleanup failed"));},60_000);cleanup.unref();
+  return {server,sqlite,db,signer,baseUrl:"http://"+(host.includes(":")?"["+host+"]":host)+":"+server.address().port,async close(){clearInterval(cleanup);await new Promise(resolve=>server.close(resolve));await store.close();unlock();}};
+  } catch(error){await store?.close();unlock();throw error;}
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
