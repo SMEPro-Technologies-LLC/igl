@@ -14,7 +14,7 @@ import { adminFetch } from "./admin.js";
 import { handleMcp } from "./mcp.js";
 import { authenticate, rateLimit } from "./lib/auth.js";
 import { ApiError, E, problem, json, requestHash, uuid, nowIso } from "./lib/http.js";
-import { loadSigner } from "./lib/crypto.js";
+import { sha256, loadSigner } from "./lib/crypto.js";
 
 const ORDERED = [...ROUTES].sort((a, b) => (a.path.includes("{") ? 1 : 0) - (b.path.includes("{") ? 1 : 0));
 const CORS_HEADERS = { "access-control-allow-methods": "GET,POST,PATCH,OPTIONS", "access-control-allow-headers": "authorization,content-type,x-igl-tenant-id,x-igl-api-key,x-request-id,idempotency-key", "access-control-max-age": "600" };
@@ -51,8 +51,8 @@ export default {
     const db = env.DB;
     try {
       if (!db) throw new Error("D1 binding DB is missing");
-      signerPromise = signerPromise || loadSigner(env, db);
-      const signer = await signerPromise;
+      if (!env.RUNTIME_SIGNER) signerPromise = signerPromise || loadSigner(env, db);
+      const signer = env.RUNTIME_SIGNER || await signerPromise;
 
       const admin = await adminFetch({ request, env, ctx, db, url, signer, requestId });
       if (admin) return withCommon(admin);
@@ -88,6 +88,7 @@ export default {
           idemKey = request.headers.get("idempotency-key");
           if (idemKey) {
             if (idemKey.length > 255) throw E.badRequest("Idempotency-Key is too long.");
+            if (env.RUNTIME_STANDALONE) idemKey = "runtime:" + sha256(JSON.stringify([principal.identityId, principal.keyId, idemKey]));
             const prev = await db.prepare("SELECT * FROM idempotency WHERE tenant_id = ?1 AND key = ?2").bind(principal.tenantId, idemKey).first();
             if (prev) {
               if (prev.request_hash !== requestHash(request.method, url.pathname, rawBody)) throw E.conflict("Idempotency-Key was already used with a different request.", { code: "idempotency_mismatch" });

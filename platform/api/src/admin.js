@@ -72,7 +72,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
     const asked = params.scope ? String(params.scope).split(/[\s+]+/).filter(Boolean) : have;
     const granted = asked.filter((s) => have.includes(s));
     if (!granted.length) return oauthError("invalid_scope", "None of the requested scopes are granted to this client.");
-    const { token, expiresIn } = mintToken(signer, { tenantId: row.tenant_id, keyId: row.id, scopes: granted, identityId: row.identity_id });
+    const { token, expiresIn } = await mintToken(signer, { tenantId: row.tenant_id, keyId: row.id, scopes: granted, identityId: row.identity_id, issuer: env.RUNTIME_LOCAL_ISSUER });
     return json({ access_token: token, token_type: "Bearer", expires_in: expiresIn, scope: granted.join(" ") }, 200, { "cache-control": "no-store", pragma: "no-cache" });
   }
 
