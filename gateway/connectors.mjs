@@ -12,17 +12,24 @@ export function loadConnectors(path, { test = false, env = process.env } = {}) {
   if (!Array.isArray(items)) throw new Error("Connector manifest must be an array");
   const connectors = new Map();
   for (const item of items) {
-    const { id, tenantId, action, resourceType, dimensions, parameters = {}, regulatoryApprovers = [], requiresSignedInvocation = false, submitUrl, verifyUrl, credentialEnv, verifyCredentialEnv } = item;
+    const { id, tenantId, action, resourceType, dimensions, parameters = {}, regulatoryApprovers = [], requiresSignedInvocation = false, contextRetention = null, submitUrl, verifyUrl, credentialEnv, verifyCredentialEnv } = item;
     if (![id,tenantId,action,resourceType,credentialEnv,verifyCredentialEnv].every(v => typeof v === "string" && v.length > 0) || !dimensions || !Array.isArray(regulatoryApprovers) || typeof requiresSignedInvocation !== "boolean") throw new Error("Invalid connector manifest entry");
     if (!parameters || typeof parameters !== "object" || Array.isArray(parameters) || Object.values(parameters).some(rule=>!rule || !["string","number","integer","boolean"].includes(rule.type))) throw new Error("Connector parameter rules must declare primitive types");
+    if(contextRetention!==null&&(!contextRetention||!["internal","confidential","restricted"].includes(contextRetention.classification)||!Number.isInteger(contextRetention.days)||contextRetention.days<1||contextRetention.days>365||Object.keys(contextRetention).some(k=>!["classification","days"].includes(k))))throw new Error("Invalid context retention rule");
     const key = tenantId + ":" + id;
     if (connectors.has(key)) throw new Error("Duplicate connector");
-    const publicConfig = { id,tenantId,action,resourceType,dimensions,parameters,regulatoryApprovers,requiresSignedInvocation,submitUrl:endpoint(submitUrl,test),verifyUrl:endpoint(verifyUrl,test) };
+    const publicConfig = { id,tenantId,action,resourceType,dimensions,parameters,regulatoryApprovers,requiresSignedInvocation,contextRetention,submitUrl:endpoint(submitUrl,test),verifyUrl:endpoint(verifyUrl,test) };
     if (publicConfig.submitUrl === publicConfig.verifyUrl) throw new Error("Verification must be a separate endpoint");
-    if (!env[credentialEnv] || !env[verifyCredentialEnv]) throw new Error("Missing connector credential");
+    const secret=name=>{
+      if(env[name]&&env[name+"_FILE"])throw new Error("Ambiguous connector credential source");
+      const value=env[name+"_FILE"]?readFileSync(env[name+"_FILE"],"utf8").trim():env[name];
+      if(typeof value!=="string"||!value||/[\r\n]/.test(value))throw new Error("Missing or invalid connector credential");
+      return value;
+    };
+    const credential=secret(credentialEnv),verifyCredential=secret(verifyCredentialEnv);
     // Separate read credential; a destination should grant it no write authority.
-    if (credentialEnv === verifyCredentialEnv || env[credentialEnv] === env[verifyCredentialEnv]) throw new Error("Execution and verification credentials must be distinct");
-    connectors.set(key, { ...publicConfig, fingerprint:sha256(canonical(publicConfig)), credential:env[credentialEnv], verifyCredential:env[verifyCredentialEnv] });
+    if (credentialEnv === verifyCredentialEnv || credential === verifyCredential) throw new Error("Execution and verification credentials must be distinct");
+    connectors.set(key, { ...publicConfig, fingerprint:sha256(canonical(publicConfig)), credential, verifyCredential });
   }
   return connectors;
 }

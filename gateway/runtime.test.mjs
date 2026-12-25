@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { startRuntime } from "../deploy/standalone/server.mjs";
+import { RuntimeClient } from "./client.mjs";
 import { verifyInvocation } from "./invocation.mjs";
 import { ServiceSigner, DOMAIN_RECEIPT } from "../platform/api/src/lib/crypto.js";
 
@@ -45,7 +46,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   }
   assert.equal((await call("GET","/v1/health",undefined,null,null,200)).status,"ok");
   const contract=await call("GET","/v1/runtime/openapi.json",undefined,null,null,200);
-  assert.equal(contract.openapi,"3.1.0");assert.equal(Object.keys(contract.paths).length,8);
+  assert.equal(contract.openapi,"3.1.0");assert.equal(Object.keys(contract.paths).length,13);
   assert.ok((await call("GET","/v1/runtime/capabilities",undefined,null,null,200)).features.includes("named-and-role-approvals"));
   const signup=()=>call("POST","/sandbox/signup",{organization:"Fixture company",email:"fixture@example.invalid"},null,null,201);
   const a=await signup(), b=await signup();
@@ -61,13 +62,14 @@ test("standalone platform and protected execution lifecycle",async t=>{
   const parked=await admin("POST","/v1/workflows/"+wf.id+"/runs",{},202);
   assert.equal(parked.status,"awaiting_approval");
   await admin("POST","/v1/policies",{name:"Filing approval",version:"1",status:"active",effect:"conditional",rule:{actions:["report.submit"],resourceTypes:["report"],approvals:[{authorityType:"supervisor",identityId:supervisor.id,count:1}]}},201);
+  await admin("POST","/v1/policies",{name:"Retain verified context",version:"1",status:"active",effect:"allow",rule:{actions:["runtime.context.retain","runtime.context.read"],resourceTypes:["report"]}},201);
   const dimensions={data_classes:["test"],action_types:["filing"],subject_regions:["US-TX"],org_regions:["US-TX"],destination_regions:["US-TX"],sectors:["energy"]};
   env.IGL_CONNECTORS_FILE=join(dir,"connectors.json");
   env.IGL_CATALOG_FILE=join(dir,"catalog.json");
   const origin="http://127.0.0.1:"+destination.address().port;
   const makeCatalog=(effect="allow",date=new Date().toISOString())=>writeFileSync(env.IGL_CATALOG_FILE,JSON.stringify({version:"fixture-1",entries:[{id:"test",regulator:"synthetic",jurisdiction:"US-TX",instrument:"fixture",version:"1",reviewed_on:date,triggers:dimensions,policy:{effect,min_assurance:2,required_scopes:["report:submit"]}}]}));
   makeCatalog();
-  writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"fixture",tenantId:a.tenantId,action:"report.submit",resourceType:"report",dimensions,parameters:{period:{type:"string",required:true,maxLength:7}},submitUrl:origin+"/submit",verifyUrl:origin+"/verify",credentialEnv:"WRITE_SECRET",verifyCredentialEnv:"READ_SECRET",requiresSignedInvocation:true}]));
+  writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"fixture",tenantId:a.tenantId,action:"report.submit",resourceType:"report",dimensions,parameters:{period:{type:"string",required:true,maxLength:7}},submitUrl:origin+"/submit",verifyUrl:origin+"/verify",credentialEnv:"WRITE_SECRET",verifyCredentialEnv:"READ_SECRET",requiresSignedInvocation:true,contextRetention:{classification:"confidential",days:30}}]));
   await rt.close();rt=await start();
   const delegation=await admin("POST","/v1/delegations",{principalId:a.identityId,agentId:agent.id,connectorId:"fixture",action:"report.submit",resourceType:"report",resourceId:"r1",scopes:["report:submit"],expiresAt:new Date(Date.now()+3600_000).toISOString()},201);
   const op={delegationId:delegation.delegationId,connectorId:"fixture",action:"report.submit",resource:{type:"report",id:"r1",version:"v3"},parameters:{period:"2026-11"}};
@@ -80,12 +82,20 @@ test("standalone platform and protected execution lifecycle",async t=>{
   await request({...op,resource:{...op.resource,id:"r2"}},"wrong-resource",403);
   await call("POST","/v1/executions",op,agentKey.apiKey,b.tenantId,403,{"idempotency-key":"other-tenant"});
   assert.equal(calls,0);
-  const first=await request(op,"first");
+  const client=new RuntimeClient({baseUrl:rt.baseUrl,tenantId:a.tenantId,accessToken:async()=>agentKey.apiKey,test:true});
+  const first=await client.propose(op,"first");
   assert.equal(first.status,"awaiting_approval");
   assert.equal((await request(op,"first",200)).executionId,first.executionId);
   await request({...op,resource:{...op.resource,version:"v4"}},"first",409);
   const path="/v1/executions/"+first.executionId;
   await asAgent("POST",path+"/grant",{},409);
+  const dashboard=await admin("GET","/v1/runtime/admin",undefined,200);
+  assert.equal(dashboard.connectors[0].requiresSignedInvocation,true);
+  assert.equal(dashboard.connectors[0].credential,undefined);
+  await asAgent("GET","/v1/runtime/admin",undefined,403);
+  const queue=await approve("GET","/v1/runtime/review-queue",undefined,200);
+  assert.equal(queue.items[0].executionId,first.executionId);
+  await asAgent("GET","/v1/runtime/review-queue",undefined,403);
   const pending=await approve("GET",path,undefined,200);
   assert.equal(pending.operation.resource.version,"v3");
   await asAgent("POST",path+"/approve",{decision:"approve",requestHash:first.requestHash,policyHash:pending.policyHash},403);
@@ -103,9 +113,16 @@ test("standalone platform and protected execution lifecycle",async t=>{
   const receipt=await asAgent("GET","/v1/audit/receipts/"+verified.receiptId,undefined,200);
   const {signature,publicKey,signer,alg,status,...signed}=receipt;
   assert.equal(alg,"Ed25519");assert.equal(ServiceSigner.verify(DOMAIN_RECEIPT,signed,publicKey,signature),true);
+  const context=await client.context(first.executionId);
+  assert.equal(context.sourceReceiptId,verified.receiptId);assert.equal(context.state,"verified_observation");
+  await approve("GET",path+"/context",undefined,404);
+  await call("GET",path+"/context",undefined,b.apiKey,b.tenantId,404);
   // Restart: the claim persists and cannot be replayed.
   await rt.close();rt=await start();
   await asAgent("POST",path+"/dispatch",{grant},409);assert.equal(calls,1);
+  assert.equal((await asAgent("GET",path+"/context",undefined,200)).sourceReceiptId,verified.receiptId);
+  await asAgent("DELETE",path+"/context",undefined,200);
+  await asAgent("GET",path+"/context",undefined,404);
   // Unknown acknowledgment and independent read remain uncertain until reconciliation.
   const next=await request({...op,resource:{...op.resource,version:"v4"}},"next");
   const p2="/v1/executions/"+next.executionId;
@@ -115,8 +132,12 @@ test("standalone platform and protected execution lifecycle",async t=>{
   acknowledge=false;verifyApplied=false;
   assert.equal((await asAgent("POST",p2+"/dispatch",{grant:g2},200)).status,"unverified");
   assert.equal(calls,2);
+  await asAgent("GET",p2+"/context",undefined,404);
   verifyApplied=true;
   assert.equal((await asAgent("POST",p2+"/verify",{},200)).status,"verified");assert.equal(calls,2);
+  await asAgent("GET",p2+"/context",undefined,200);
+  rt.sqlite.prepare("UPDATE runtime_context_refs SET expires_at=? WHERE execution_id=?").run(Date.now()-1,next.executionId);
+  await asAgent("GET",p2+"/context",undefined,404);
   // Explicit regulatory deny blocks a policy allow/conditional.
   makeCatalog("deny");
   const deny=await request(op,"deny");
@@ -197,7 +218,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   const readKey=await admin("POST","/admin/keys",{identityId:agent.id,scopes:["igl.read"]},201);
   const mcp=async(method,params,key=agentKey)=>{const reply=await call("POST","/v1/mcp",{jsonrpc:"2.0",id:1,method,params},key.apiKey,a.tenantId,200);return reply.result;};
   const mcpTools=(await mcp("tools/list",{})).tools;
-  assert.equal(mcpTools.length,11);
+  assert.equal(mcpTools.length,12);
   assert.ok(mcpTools.some(t=>t.name==="whoami"));
   assert.ok(mcpTools.some(t=>t.name==="dispatch_governed_execution"&&t.annotations.destructiveHint===true));
   assert.ok(!mcpTools.some(t=>t.name.includes("approve")||t.name.includes("grant")));

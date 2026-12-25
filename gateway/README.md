@@ -213,3 +213,54 @@ credentials, WellReporter production API or regulator endpoints are used.
 Run `node --test gateway/*.test.mjs` (Node 24) to exercise both the runtime
 and synthetic destination contract. This is a reference adapter, not a
 certified production integration or real filing client.
+
+## Enterprise identity and governed context
+
+For production protected connectors, set `IGL_OIDC_FILE` to a trusted issuer
+configuration and `IGL_REQUIRE_OIDC=1`. Local IGL API keys remain available
+for tenant bootstrap and administration; protected execution requires the
+trusted external access token. Each issuer pins an audience, signing keys and
+an exact subject/client binding to a previously issued IGL key and active
+identity. Token scope intersects binding scope and the live local key scope.
+No actor, tenant, role, caller-provided public key or discovery URL in a request
+can establish authority. Supported key algorithms are RS256, ES256 and EdDSA;
+the default accepted JWT type is `at+jwt`, with explicitly reviewed issuer
+configuration required for other access-token conventions. Pin issuer keys
+and rotate the public key configuration through the deployment operator.
+
+For an installed connector, `"contextRetention":{"classification":"confidential","days":30}`
+opts into a reference layer over existing signed receipts and verified
+execution observations. It does not copy source documents or convert an
+observation into a certified fact. Both `runtime.context.retain` and
+`runtime.context.read` require explicit matching allow policies. Only the
+original execution owner and credential may retrieve a reference, with
+current delegation, policy, approval, proof, subject controls and expiry
+rechecked. Unknown outcomes, administrator recovery of a revoked agent,
+unconfigured retention and unapproved contexts do not enter reusable context.
+The source receipt and observation hash remain linked. Expired pointers are
+deleted; audit evidence is preserved under the tenant's separate retention
+requirements. The original owner or delegated principal can remove the pointer
+with DELETE. This interface is suitable for passing verified references to
+the existing Knowledge Server/RAG Vault; it does not duplicate those systems
+or authorize retrieval of external content.
+
+The runtime installs `get_verified_execution_context` on the same MCP
+transport. It also exposes `RuntimeClient` in `gateway/client.mjs` for IOS+
+and ID-ME.AI application code. Pass a verified access-token callback and
+tenant, then call `propose(operation, stableIdempotencyKey)`, `status(id)`,
+`dispatchApproved(id)`, `verify(id)` and `context(id)`. Approval is handled
+separately by a verified human. Never automatically retry dispatch on failure.
+The client is an IGL-side integration interface, tested against the runtime,
+not a claim that another repository was deployed or connected.
+
+## Administration
+
+Browse `/runtime/admin` on the self-hosted runtime; the page holds a
+credential in memory only, sends it to same-origin APIs, and uses the existing
+policy and identity endpoints for creation. It supports tenant administration,
+sanitized connector and execution metadata, versioned policies, agent
+registration, credential revocation and delegation management. Independent
+reviewers use the approval queue to inspect exact operation and policy hashes
+and approve or reject. It never grants or dispatches execution. Connector
+manifests and signing trust remain deployment-operator controlled. The
+existing hosted `platform/ops` portfolio console is unchanged.

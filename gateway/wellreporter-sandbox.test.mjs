@@ -16,13 +16,14 @@ test("synthetic WellReporter destination rejects unguided and altered calls; per
   const config={dbPath,tenantId:"tenant-fixture",connectorId:"wellreporter",signerId:signer.id,publicKey:signer.pub(),writeToken:"synthetic-write",readToken:"synthetic-read",reports:[base,{...base,version:"v4",sourceLeaseIds:["lease-b"]}]};
   let sandbox=await startWellReporterSandbox(config);
   t.after(async()=>{await sandbox.close();rmSync(dir,{recursive:true,force:true});});
-  function envelope(id="execution-a",overrides={},issuer=signer,now=Date.now()){
+  async function envelope(id="execution-a",overrides={},issuer=signer,now=Date.now()){
     const operation={delegationId:"delegation-a",connectorId:"wellreporter",action:"production_report.submit",resource:{type:"production_report",id:base.id,version:base.version},parameters:{operatorId:base.operatorId,period:base.period},...overrides};
     const e={executionId:id,tenantId:config.tenantId,requestHash:sha256(canonical(operation)),operation};
-    e.authorization=issueInvocation(issuer,e,{policyHash:sha256("policy"),grantId:"grant-"+id,receiptId:"receipt-"+id,expiresAt:now+15_000},now);
+    e.authorization=await issueInvocation(issuer,e,{policyHash:sha256("policy"),grantId:"grant-"+id,receiptId:"receipt-"+id,expiresAt:now+15_000},now);
     return e;
   }
-  async function submit(e,status,token=config.writeToken,id=e.executionId){
+  async function submit(e,status,token=config.writeToken,id){
+    e=await e;id??=e.executionId;
     const r=await fetch(sandbox.baseUrl+"/submit",{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json","idempotency-key":id},body:JSON.stringify(e)});
     const b=await r.json();assert.equal(r.status,status,JSON.stringify(b));return b;
   }
@@ -30,7 +31,7 @@ test("synthetic WellReporter destination rejects unguided and altered calls; per
     const r=await fetch(sandbox.baseUrl+"/verify?executionId="+id,{headers:{authorization:"Bearer "+token}});const body=await r.json();assert.equal(r.status,status);return body;
   }
   function count(){const d=new DatabaseSync(dbPath,{readOnly:true});try{return d.prepare("SELECT count(*) AS n FROM sandbox_submissions").get().n;}finally{d.close();}}
-  const e=envelope();
+  const e=await envelope();
   await submit(e,401,config.readToken);await submit({...e,authorization:undefined},403);
   await submit(envelope("wrong-signer",{},wrong),403);
   await submit(envelope("expired",{},signer,Date.now()-16_000),403);

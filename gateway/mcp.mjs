@@ -12,14 +12,15 @@ const tools=[
   {name:"request_governed_execution",description:"Register an immutable operation with a stable caller-generated idempotency key. Returns the governance decision; does not execute a destination action.",inputSchema:{type:"object",additionalProperties:false,required:["idempotencyKey","operation"],properties:{idempotencyKey:{type:"string",maxLength:256},operation:opSchema}},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true}},
   {name:"get_governed_execution",description:"Get an existing governed execution, approval status and receipt reference. Approved is not executed.",inputSchema:idSchema,annotations:{readOnlyHint:true,openWorldHint:false}},
   {name:"dispatch_governed_execution",description:"Execute an already approved, exact operation through IGL. Potentially changes an enterprise system. Will not approve, modify or create the operation. Never retry after an uncertain response; inspect status instead.",inputSchema:idSchema,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true}},
+  {name:"get_verified_execution_context",description:"Read a permissioned reusable pointer to verified execution evidence. Never grants authority.",inputSchema:idSchema,annotations:{readOnlyHint:true,openWorldHint:false}},
   {name:"verify_governed_execution",description:"Reconcile an uncertain destination outcome. Performs independent read verification and records evidence, never resends the operation.",inputSchema:idSchema,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true}}
 ];
 const isRecord=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const safe=(args,keys)=>{if(!isRecord(args)||Object.keys(args).some(k=>!keys.includes(k))||keys.some(k=>!Object.hasOwn(args,k)))throw E.unprocessable("Unexpected or missing runtime tool arguments");};
 
-export function createRuntimeMcp(gateway){
+export function createRuntimeMcp(gateway,{requireOidc=false}={}){
   return {
-    toolsFor(principal){return principal.scopes.includes("igl.execute")?tools:[];},
+    toolsFor(principal){return principal.scopes.includes("igl.execute")&&(!requireOidc||principal.via==="oidc")?tools:[];},
     has(name){return tools.some(t=>t.name===name);},
     async call(h,name,args){
       if(!h.principal.scopes.includes("igl.execute"))throw E.forbidden("Runtime tools require igl.execute");
@@ -43,6 +44,7 @@ export function createRuntimeMcp(gateway){
       safe(args,["executionId"]);
       if(typeof args.executionId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(args.executionId))throw E.unprocessable("Invalid execution ID");
       const path="/v1/executions/"+args.executionId;
+      if(name==="get_verified_execution_context")return invoke("GET",path+"/context");
       if(name==="get_governed_execution")return invoke("GET",path);
       if(name==="verify_governed_execution")return invoke("POST",path+"/verify",{});
       if(name==="dispatch_governed_execution"){

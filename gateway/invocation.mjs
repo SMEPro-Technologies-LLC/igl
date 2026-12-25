@@ -4,12 +4,12 @@ const DOMAIN = "IGL-CONNECTOR-INVOCATION-v1:";
 const TTL = 15_000;
 const id = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-export function issueInvocation(signer, envelope, {policyHash, grantId, receiptId, expiresAt}, now = Date.now()) {
+export async function issueInvocation(signer, envelope, {policyHash, grantId, receiptId, expiresAt}, now = Date.now()) {
   const claims = {executionId:envelope.executionId,tenantId:envelope.tenantId,connectorId:envelope.operation.connectorId,
     action:envelope.operation.action,requestHash:envelope.requestHash,policyHash,grantId,receiptId,
     issuedAt:now,expiresAt:Math.min(now+TTL,expiresAt)};
   if (claims.expiresAt <= now) throw new Error("Invocation expired");
-  return {signer:signer.id,claims,signature:signer.sign(DOMAIN,claims)};
+  return {signer:signer.id,claims,signature:await signer.sign(DOMAIN,claims)};
 }
 export function verifyInvocation(envelope, {signerId, publicKey, tenantId, connectorId, action}, now = Date.now()) {
   const a=envelope?.authorization, c=a?.claims;

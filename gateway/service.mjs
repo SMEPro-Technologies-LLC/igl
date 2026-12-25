@@ -10,6 +10,7 @@ import { resolveRegimes, decisionFrom, proofSubject } from "../govgate/server.js
 import { transaction } from "../deploy/standalone/sqlite.mjs";
 import { issueInvocation } from "./invocation.mjs";
 import { submit, verify, checkParameters } from "./connectors.mjs";
+import { learningState } from "../platform/api/src/lib/subject.js";
 import { roleMemberships, resolveApprovals, hasQuorum, activeApprovalIds } from "./approvals.mjs";
 
 const DOMAIN = "IGL-EXECUTION-GRANT-v1:";
@@ -32,6 +33,7 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
     return c;
   };
   function liveKey(p, scope) {
+    if (p.expiresAt && p.expiresAt<=Date.now()) throw E.unauthorized("Access token expired");
     const key = get("SELECT * FROM api_keys WHERE id=? AND tenant_id=? AND identity_id=? AND status='active'",p.keyId,p.tenantId,p.identityId);
     if (!key || !identity(p.tenantId,p.identityId) || !JSON.parse(key.scopes).includes(scope) || !p.scopes.includes(scope)) throw E.forbidden("Verified tenant-bound identity and scope required");
     return key;
@@ -108,6 +110,51 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
   function requireApprovals(row,a) {
     if(!hasQuorum(a.approvalRequirements,activeApprovalIds(sqlite,row,a.approvalRequirements)))throw E.conflict("Required approval quorum is absent, expired or revoked");
   }
+  function contextDecision(p,row,action,classification) {
+    const op=JSON.parse(row.request_json);
+    const roles=roleMemberships(sqlite,p.tenantId).filter(m=>m.identityId===p.identityId).map(m=>m.roleId);
+    const policies=all("SELECT * FROM policies WHERE tenant_id=? AND status='active'",p.tenantId).map(rowToPolicy);
+    return evaluate(policies,{actor:{...p.actor,roleIds:roles},action,resource:op.resource,context:{classification,jurisdiction:p.jurisdiction||p.tenantJurisdiction,connectorId:op.connectorId,resourceVersion:op.resource.version,purpose:"governed_execution_context"}});
+  }
+  const contextAllowed=d=>d.effect==="allow"&&d.policiesMatched.length>0&&!d.obligations.length&&!d.requiredApprovals.length;
+  async function retainContext(p,row,c,receipt) {
+    const retention=c.contextRetention;
+    if(!retention||row.status!=="verified"||row.actor_id!==p.identityId)return;
+    try {
+      const a=await recheck(p,row);
+      requireApprovals(row,a);
+      const principal=a.d.principal_id;
+      if((await learningState(db,p.tenantId,p.identityId)).paused||(await learningState(db,p.tenantId,principal)).paused)return;
+      const decision=contextDecision(p,row,"runtime.context.retain",retention.classification);
+      if(!contextAllowed(decision))return;
+      await storeDecision(db,p.tenantId,decision);
+      await appendAudit(db,p.tenantId,{eventType:"runtime.context_retained",actor:p.actor,resource:{type:"execution",id:row.id},action:"runtime.context.retain",decisionId:decision.decisionId,details:{classification:retention.classification,sourceReceiptId:receipt.receiptId}});
+      // Store only a permissioned pointer; actual evidence remains in the existing
+      // execution/audit stores. The pointer is never used as an authorization input.
+      run("INSERT OR IGNORE INTO runtime_context_refs VALUES (?,?,?,?,?,?,?,?)",row.id,p.tenantId,p.identityId,principal,receipt.receiptId,retention.classification,Date.now()+retention.days*86400000,nowIso());
+    } catch { /* lack of permission or unavailable proof quarantines context, not the verified execution */ }
+  }
+  async function readContext(p,row) {
+    owned(p,row);
+    const ref=get("SELECT * FROM runtime_context_refs WHERE tenant_id=? AND execution_id=? AND owner_id=? AND expires_at>?",p.tenantId,row.id,p.identityId,Date.now());
+    if(!ref||row.status!=="verified")throw E.notFound("No reusable verified context");
+    const a=await recheck(p,row);requireApprovals(row,a);
+    if(a.d.principal_id!==ref.principal_id||(await learningState(db,p.tenantId,p.identityId)).paused||(await learningState(db,p.tenantId,ref.principal_id)).paused)throw E.forbidden("Context access is no longer authorized");
+    // A subject's reset/forget blocks older references; execution evidence is
+    // retained for audit but does not become reusable learning.
+    if(get("SELECT 1 FROM audit_events WHERE tenant_id=? AND event_type IN ('subject.reset','subject.forgotten') AND occurred_at>=? AND (json_extract(resource,'$.id')=? OR json_extract(resource,'$.id')=?) LIMIT 1",p.tenantId,ref.retained_at,p.identityId,ref.principal_id))throw E.forbidden("Subject controls invalidated context");
+    const decision=contextDecision(p,row,"runtime.context.read",ref.classification);
+    if(!contextAllowed(decision))throw E.forbidden("Reusable context requires an explicit current policy allow");
+    await storeDecision(db,p.tenantId,decision);
+    await appendAudit(db,p.tenantId,{eventType:"runtime.context_read",actor:p.actor,resource:{type:"execution",id:row.id},action:"runtime.context.read",decisionId:decision.decisionId,details:{sourceReceiptId:ref.receipt_id}});
+    const refreshed=await recheck(p,row);requireApprovals(row,refreshed);
+    liveKey(p,"igl.execute");
+    const finalContext=contextDecision(p,row,"runtime.context.read",ref.classification);
+    if(!contextAllowed(finalContext)||!exact(finalContext.policiesMatched,decision.policiesMatched)||get("SELECT 1 FROM learning_state WHERE tenant_id=? AND identity_id IN (?,?) AND paused=1",p.tenantId,p.identityId,ref.principal_id)||get("SELECT 1 FROM audit_events WHERE tenant_id=? AND event_type IN ('subject.reset','subject.forgotten') AND occurred_at>=? AND json_extract(resource,'$.id') IN (?,?) LIMIT 1",p.tenantId,ref.retained_at,p.identityId,ref.principal_id))throw E.forbidden("Context authority changed");
+    if(ref.expires_at<=Date.now()||!get("SELECT 1 FROM runtime_context_refs WHERE execution_id=? AND tenant_id=?",row.id,p.tenantId))throw E.notFound();
+    const op=JSON.parse(row.request_json);
+    return json({executionId:row.id,sourceReceiptId:ref.receipt_id,classification:ref.classification,expiresAt:new Date(ref.expires_at).toISOString(),state:"verified_observation",resource:op.resource,observedHash:JSON.parse(row.outcome_json).observedHash,decisionId:decision.decisionId});
+  }
   async function reconcile(p,row,c,acked) {
     const envelope={executionId:row.id,tenantId:row.tenant_id,requestHash:row.request_hash,operation:JSON.parse(row.request_json)};
     let observed={verified:false,evidenceRef:null,observedHash:null};
@@ -115,12 +162,13 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
     const outcome={acknowledged:acked??null,...observed};
     run("UPDATE runtime_executions SET status=?,outcome_json=?,updated_at=? WHERE tenant_id=? AND id=? AND status IN ('dispatching','unverified')",observed.verified?"verified":"unverified",JSON.stringify(outcome),nowIso(),p.tenantId,row.id);
     const updated=find(p,row.id);
-    await evidence(p,updated,updated.status,{outcome:JSON.parse(updated.outcome_json)});
+    const receipt=await evidence(p,updated,updated.status,{outcome:JSON.parse(updated.outcome_json)});
+    if(observed.verified)await retainContext(p,updated,c,receipt);
     return view(find(p,row.id));
   }
   return async function handle(request) {
     const url = new URL(request.url), path=url.pathname;
-    if (!(path==="/v1/executions" || path.startsWith("/v1/executions/") || path==="/v1/delegations" || path.startsWith("/v1/delegations/"))) return null;
+    if (!(path==="/v1/executions" || path.startsWith("/v1/executions/") || path==="/v1/delegations" || path.startsWith("/v1/delegations/") || path==="/v1/runtime/admin" || path==="/v1/runtime/review-queue")) return null;
     const p=await authenticate({request,env,db,signer,route:{scopes:[],keyHeader:true},url});
     await rateLimit(db,env,"runtime:"+p.keyId,request.method==="GET"?1:5);
     if (path==="/v1/delegations" && request.method==="POST") {
@@ -142,7 +190,25 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
       await appendAudit(db,p.tenantId,{eventType:"runtime.delegation_revoked",actor:p.actor,resource:{type:"delegation",id:rev[1]}});
       return json({status:"revoked"});
     }
+    if(path==="/v1/runtime/admin"&&request.method==="GET"){
+      liveKey(p,"igl.admin");
+      const counts=all("SELECT status,count(*) AS count FROM runtime_executions WHERE tenant_id=? GROUP BY status",p.tenantId);
+      const installed=[...connectors.values()].filter(c=>c.tenantId===p.tenantId).map(c=>({id:c.id,action:c.action,resourceType:c.resourceType,requiresSignedInvocation:c.requiresSignedInvocation,contextRetention:c.contextRetention,fingerprint:c.fingerprint}));
+      const policies=all("SELECT * FROM policies WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId).map(rowToPolicy);
+      const delegations=all("SELECT id,principal_id AS principalId,agent_id AS agentId,connector_id AS connectorId,action,resource_id AS resourceId,expires_at AS expiresAt,revoked_at AS revokedAt FROM runtime_delegations WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId);
+      const executions=all("SELECT id AS executionId,status,receipt_id AS receiptId,updated_at AS updatedAt FROM runtime_executions WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId);
+      const agents=all("SELECT id,type,display_name AS displayName,status FROM identities WHERE tenant_id=? AND type IN ('system','agent') ORDER BY created_at DESC LIMIT 100",p.tenantId);
+      const keys=all("SELECT id AS clientId,identity_id AS identityId,label,scopes,status FROM api_keys WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId).map(k=>({...k,scopes:JSON.parse(k.scopes)}));
+      return json({tenantId:p.tenantId,counts,connectors:installed,policies,delegations,executions,agents,keys});
+    }
+    if (env.RUNTIME_REQUIRE_OIDC && p.via!=="oidc") throw E.unauthorized("Trusted issuer access token required for protected execution");
     liveKey(p,"igl.execute");
+    if(path==="/v1/runtime/review-queue"&&request.method==="GET"){
+      if(identity(p.tenantId,p.identityId)?.type!=="person")throw E.forbidden("Human approver identity required");
+      const roles=roleMemberships(sqlite,p.tenantId);
+      const candidates=all("SELECT * FROM runtime_executions WHERE tenant_id=? AND status='awaiting_approval' AND EXISTS(SELECT 1 FROM json_each(json_extract(decision_json,'$.approvers')) WHERE value=?) ORDER BY created_at DESC LIMIT 100",p.tenantId,p.identityId);
+      return json({items:candidates.filter(r=>r.actor_id!==p.identityId&&JSON.parse(r.decision_json).approvalRequirements.some(x=>x.candidates.includes(p.identityId)&&(x.identityId===p.identityId||roles.some(m=>m.identityId===p.identityId&&m.roleId===x.roleId)))).map(r=>({executionId:r.id,requestHash:r.request_hash,policyHash:r.policy_hash,operation:JSON.parse(r.request_json),status:r.status}))});
+    }
     if (path==="/v1/executions" && request.method==="POST") {
       const op=operation(await readJson(request)), requestHash=hash(op), idem=str(request.headers.get("idempotency-key"),"idempotency key");
       const existing=()=>get("SELECT * FROM runtime_executions WHERE tenant_id=? AND actor_id=? AND idem_key=?",p.tenantId,p.identityId,idem);
@@ -156,10 +222,18 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
       if(row.id===executionId) { await storeDecision(db,p.tenantId,a.verdict); await evidence(p,row,"requested"); }
       return json(view(find(p,row.id)),row.id===executionId?201:200);
     }
-    const m=path.match(/^\/v1\/executions\/([^/]+)(?:\/(approve|grant|dispatch|verify))?$/);
+    const m=path.match(/^\/v1\/executions\/([^/]+)(?:\/(approve|grant|dispatch|verify|context))?$/);
     if(!m) throw E.notFound();
     let row=find(p,m[1]); const action=m[2];
     const recorded=JSON.parse(row.decision_json);
+    if(action==="context"&&request.method==="GET")return readContext(p,row);
+    if(action==="context"&&request.method==="DELETE"){
+      const ref=get("SELECT * FROM runtime_context_refs WHERE execution_id=? AND tenant_id=?",row.id,p.tenantId);
+      if(!ref||![ref.owner_id,ref.principal_id].includes(p.identityId))throw E.notFound();
+      await appendAudit(db,p.tenantId,{eventType:"runtime.context_forgotten",actor:p.actor,resource:{type:"execution",id:row.id},details:{sourceReceiptId:ref.receipt_id}});
+      run("DELETE FROM runtime_context_refs WHERE execution_id=? AND tenant_id=?",row.id,p.tenantId);
+      return json({status:"forgotten"});
+    }
     if (action==="approve" && request.method==="POST") {
       if (!recorded.approvers.includes(p.identityId) || row.actor_id===p.identityId || identity(p.tenantId,p.identityId)?.type!=="person") throw E.forbidden("Named independent approver required");
       const b=await readJson(request); safe(b,["decision","requestHash","policyHash"]);
@@ -184,7 +258,7 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
       if(!["approved","ready"].includes(row.status) || !row.receipt_id) throw E.conflict("Execution is not approved and durably recorded");
       const a=await recheck(p,row); requireApprovals(row,a);
       const claims={grantId:uuid(),executionId:row.id,tenantId:p.tenantId,actorId:p.identityId,keyId:p.keyId,delegationId:row.delegation_id,requestHash:row.request_hash,policyHash:row.policy_hash,expiresAt:Date.now()+60_000};
-      const grant={claims,signature:signer.sign(DOMAIN,claims),signer:signer.id};
+      const grant={claims,signature:await signer.sign(DOMAIN,claims),signer:signer.id};
       await appendAudit(db,p.tenantId,{eventType:"runtime.grant_intent",actor:p.actor,resource:{type:"execution",id:row.id},details:{grantId:claims.grantId,requestHash:row.request_hash,policyHash:row.policy_hash}});
       tx(()=>{row=find(p,row.id); if(!["approved","ready"].includes(row.status))throw E.conflict("Execution is not approved"); requireApprovals(row,a);run("UPDATE runtime_executions SET status='ready',grant_id=?,grant_exp=?,grant_json=? WHERE id=?",claims.grantId,claims.expiresAt,JSON.stringify(grant),row.id);});
       await evidence(p,find(p,row.id),"grant_issued",{grantId:claims.grantId,expiresAt:claims.expiresAt});
@@ -203,7 +277,11 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
       let ack=false;
       try {
         const envelope={executionId:row.id,tenantId:p.tenantId,requestHash:row.request_hash,operation:JSON.parse(row.request_json)};
-        if(latest.c.requiresSignedInvocation) envelope.authorization=issueInvocation(signer,envelope,{policyHash:row.policy_hash,grantId:b.grant.claims.grantId,receiptId:dispatchReceipt.receiptId,expiresAt:row.grant_exp});
+        if(latest.c.requiresSignedInvocation) envelope.authorization=await issueInvocation(signer,envelope,{policyHash:row.policy_hash,grantId:b.grant.claims.grantId,receiptId:dispatchReceipt.receiptId,expiresAt:row.grant_exp});
+        if(latest.c.requiresSignedInvocation){
+          latest=await recheck(p,row);requireApprovals(row,latest);
+          if(envelope.authorization.claims.expiresAt<=Date.now()||row.grant_exp<=Date.now())throw E.conflict("Authorization expired before destination invocation");
+        }
         ack=await submit(latest.c,envelope);
       } catch { /* never retry a potentially applied operation */ }
       return json(await reconcile(p,row,latest.c,ack));
