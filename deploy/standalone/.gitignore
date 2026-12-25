@@ -1,0 +1,6 @@
+secrets/
+connector-secrets.env
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

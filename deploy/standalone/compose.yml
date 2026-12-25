@@ -1,0 +1,42 @@
+services:
+  igl:
+    build:
+      context: ../..
+      dockerfile: deploy/standalone/Dockerfile
+    environment:
+      IGL_ENV: production
+      IGL_BEHIND_TLS_PROXY: "1"
+      BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      SIGNING_KEY_FILE: /run/secrets/signing_key
+      IGL_CONNECTORS_FILE: /config/connectors.json
+      IGL_CATALOG_FILE: /config/catalog.json
+      PROOFING_PROVIDER: custom-http
+      PROOFING_URL: ${PROOFING_URL:?Set a reviewed HTTPS subject proofing endpoint}
+      PROOFING_TOKEN: ${PROOFING_TOKEN:?Set proofing credential in protected environment}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      RATE_BURST: "120"
+      RATE_PER_SEC: "2"
+    env_file:
+      - ${IGL_CONNECTOR_SECRETS_FILE:-connector-secrets.env}
+    ports:
+      - "127.0.0.1:8801:8801"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - igl-data:/data
+      - ./config:/config:ro
+    secrets:
+      - bootstrap_token
+      - signing_key
+    restart: unless-stopped
+secrets:
+  bootstrap_token:
+    file: ./secrets/bootstrap-token
+  signing_key:
+    file: ./secrets/signing-key.pem
+volumes:
+  igl-data:
