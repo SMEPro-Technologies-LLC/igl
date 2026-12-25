@@ -278,8 +278,9 @@ test("shared PostgreSQL replicas enforce WellReporter staging end to end", {skip
   }
   const proof=async who=>({verified:true,level:2,verified_at:new Date().toISOString(),evidence_ref:"synthetic-proof:"+who});
   const launch=()=>startRuntime({env,port:0,test:true,proof});
-  let a=await launch(),b,destination;
-  t.after(async()=>{await Promise.allSettled([a?.close(),b?.close(),destination?.close()]);rmSync(dir,{recursive:true,force:true});});
+  let a=await launch();
+  const cleanup=[];
+  t.after(async()=>{await Promise.allSettled([a?.close(),...cleanup.map(close=>close())]);rmSync(dir,{recursive:true,force:true});});
   async function call(rt,method,path,body,key,tenant,expected,headers={}){
     const r=await fetch(rt.baseUrl+path,{method,headers:{"content-type":"application/json",...(key?{authorization:"Bearer "+key,"x-igl-tenant-id":tenant}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
     const out=await r.json();if(expected!==undefined)assert.equal(r.status,expected,method+" "+path+": "+JSON.stringify(out));return {httpStatus:r.status,...out};
@@ -293,7 +294,8 @@ test("shared PostgreSQL replicas enforce WellReporter staging end to end", {skip
   const approverKey=await admin(a,"POST","/admin/keys",{identityId:supervisor.id,scopes:["igl.execute","igl.read"]},201);
   await admin(a,"POST","/v1/policies",{name:"Filing supervisor approval",version:"1",status:"active",effect:"conditional",rule:{actions:["production_report.submit"],resourceTypes:["production_report"],approvals:[{authorityType:"supervisor",identityId:supervisor.id,count:1}]}},201);
   const base={id:"synthetic-november",version:"v3",operatorId:"synthetic-operator",period:"2026-11",leaseId:"lease-a",sourceLeaseIds:["lease-a","lease-a"]};
-  destination=await startWellReporterSandbox({dbPath,tenantId:tenant.tenantId,connectorId:"wellreporter",signerId:a.signer.id,publicKey:a.signer.pub(),writeToken:env.WR_WRITE,readToken:env.WR_READ,reports:[base,{...base,version:"v4",sourceLeaseIds:["foreign-lease"]}]});
+  const destination=await startWellReporterSandbox({dbPath,tenantId:tenant.tenantId,connectorId:"wellreporter",signerId:a.signer.id,publicKey:a.signer.pub(),writeToken:env.WR_WRITE,readToken:env.WR_READ,reports:[base,{...base,version:"v4",sourceLeaseIds:["foreign-lease"]}]});
+  cleanup.push(()=>destination.close());
   const dimensions={data_classes:["test"],action_types:["filing"],subject_regions:["US-TX"],org_regions:["US-TX"],destination_regions:["US-TX"],sectors:["energy"]};
   env.IGL_CONNECTORS_FILE=join(dir,"connectors.json");env.IGL_CATALOG_FILE=join(dir,"catalog.json");
   writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"wellreporter",tenantId:tenant.tenantId,action:"production_report.submit",resourceType:"production_report",dimensions,parameters:{operatorId:{type:"string",required:true,maxLength:80},period:{type:"string",required:true,maxLength:7}},submitUrl:destination.baseUrl+"/submit",verifyUrl:destination.baseUrl+"/verify",credentialEnv:"WR_WRITE",verifyCredentialEnv:"WR_READ",requiresSignedInvocation:true}]));
@@ -312,7 +314,8 @@ test("shared PostgreSQL replicas enforce WellReporter staging end to end", {skip
     const parts=[{alg:"RS256",typ:"at+jwt",kid:"staging"},{iss:issuer,aud:audience,sub:subject,client_id:"staging-"+subject,scope:"igl.execute igl.read",iat:now,exp:now+300,...overrides}].map(x=>Buffer.from(JSON.stringify(x)).toString("base64url")).join(".");
     return parts+"."+sign("sha256",Buffer.from(parts),privateKey).toString("base64url");
   };
-  await a.close();a=await launch();b=await launch();
+  await a.close();a=await launch();const b=await launch();
+  cleanup.push(()=>b.close());
   const delegation=await admin(a,"POST","/v1/delegations",{principalId:tenant.identityId,agentId:agent.id,connectorId:"wellreporter",action:"production_report.submit",resourceType:"production_report",resourceId:base.id,scopes:["report:submit"],expiresAt:new Date(Date.now()+3600_000).toISOString()},201);
   const op={delegationId:delegation.delegationId,connectorId:"wellreporter",action:"production_report.submit",resource:{type:"production_report",id:base.id,version:base.version},parameters:{operatorId:base.operatorId,period:base.period}};
   const act=(rt,method,path,body,status,headers)=>call(rt,method,path,body,token("agent"),tenant.tenantId,status,headers);

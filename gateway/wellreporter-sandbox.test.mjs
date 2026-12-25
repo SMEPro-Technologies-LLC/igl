@@ -54,3 +54,34 @@ test("synthetic WellReporter destination rejects unguided and altered calls; per
   await submit(envelope(),200);assert.equal(count(),1);
   await submit(envelope("duplicate"),409);assert.deepEqual(await verify("duplicate"),{status:"unknown"});assert.equal(count(),1);
 });
+
+test("synthetic WellReporter staging serves TLS, verifies signed writes and isolates read credentials",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const {readFileSync}=await import("node:fs");
+  const {request}=await import("node:https");
+  const dir=mkdtempSync(join(tmpdir(),"igl-wellreporter-tls-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const cert=join(dir,"cert.pem"),key=join(dir,"key.pem");
+  execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",key,"-out",cert],{stdio:"ignore"});
+  const signer=ServiceSigner.generate("staging-tls");
+  const report={id:"tls-fixture",version:"v1",operatorId:"synthetic",period:"2026-11",leaseId:"a",sourceLeaseIds:["a"]};
+  const cfg={dbPath:join(dir,"db.sqlite"),tenantId:"staging",connectorId:"wellreporter",signerId:signer.id,publicKey:signer.pub(),writeToken:"synthetic-write-secret",readToken:"synthetic-read-secret",reports:[report]};
+  await assert.rejects(startWellReporterSandbox({...cfg,host:"0.0.0.0"}),/requires TLS/);
+  const ca=readFileSync(cert),sandbox=await startWellReporterSandbox({...cfg,tls:{cert:ca,key:readFileSync(key)}});
+  t.after(()=>sandbox.close());
+  const operation={delegationId:"d",connectorId:cfg.connectorId,action:"production_report.submit",resource:{type:"production_report",id:report.id,version:report.version},parameters:{operatorId:report.operatorId,period:report.period}};
+  const envelope={executionId:"tls-execution",tenantId:cfg.tenantId,requestHash:sha256(canonical(operation)),operation};
+  envelope.authorization=await issueInvocation(signer,envelope,{policyHash:sha256("policy"),grantId:"grant",receiptId:"receipt",expiresAt:Date.now()+15000});
+  const send=(method,path,token,body,trust=ca)=>new Promise((resolve,reject)=>{
+    const req=request(sandbox.baseUrl+path,{method,ca:trust,headers:{authorization:"Bearer "+token,"content-type":"application/json","idempotency-key":envelope.executionId}},res=>{
+      const chunks=[];res.on("data",c=>chunks.push(c));res.on("end",()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks))}));
+    });req.on("error",reject);req.end(body===undefined?undefined:JSON.stringify(body));
+  });
+  await assert.rejects(send("GET","/verify?executionId=tls-execution",cfg.readToken,undefined,Buffer.alloc(0)));
+  assert.equal((await send("POST","/submit",cfg.writeToken,{...envelope,authorization:null})).status,403);
+  assert.equal((await send("POST","/submit",cfg.readToken,envelope)).status,401);
+  assert.equal((await send("POST","/submit",cfg.writeToken,envelope)).status,200);
+  const observed=await send("GET","/verify?executionId=tls-execution",cfg.readToken);
+  assert.equal(observed.body.status,"applied");assert.equal(observed.body.requestHash,envelope.requestHash);
+  assert.equal((await send("GET","/verify?executionId=tls-execution",cfg.writeToken)).status,401);
+});
