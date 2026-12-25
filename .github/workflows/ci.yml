@@ -46,16 +46,27 @@ jobs:
       - name: Service OpenAPI is valid JSON
         run: node -e "JSON.parse(require('fs').readFileSync('provision/openapi.json','utf8'))"
 
+  standalone:
+    name: Standalone runtime (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - run: node --test gateway/runtime.test.mjs
+      - run: docker build -f deploy/standalone/Dockerfile -t igl-standalone:ci .
+
   # The branch rule on main requires a check named "test". This job carries
   # that name and passes only when the unit tests on both Node versions and
   # the contract checks have passed.
   test:
     name: test
-    needs: [unit, contract]
+    needs: [unit, contract, standalone]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
         run: |
           echo "unit: ${{ needs.unit.result }}, contract: ${{ needs.contract.result }}"
-          [ "${{ needs.unit.result }}" = "success" ] && [ "${{ needs.contract.result }}" = "success" ]
+          [ "${{ needs.unit.result }}" = "success" ] && [ "${{ needs.contract.result }}" = "success" ] && [ "${{ needs.standalone.result }}" = "success" ]
