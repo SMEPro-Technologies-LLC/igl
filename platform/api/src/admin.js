@@ -139,7 +139,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       validate(body, { required: ["clientId"], fields: { clientId: { type: "string", maxLength: 64 } } });
       const key = await db.prepare("SELECT id, tenant_id, status, scopes FROM api_keys WHERE id = ?1").bind(body.clientId).first();
       if (!key) throw E.notFound("No key with that clientId.");
-      if (key.tenant_id !== p.tenantId && !p.scopes.includes("igl.platform")) throw E.forbidden("That key belongs to another tenant.", { code: "tenant_mismatch" });
+      if (key.tenant_id !== p.tenantId && (env.RUNTIME_STANDALONE || !p.scopes.includes("igl.platform"))) throw E.forbidden("That key belongs to another tenant.", { code: "tenant_mismatch" });
       if (key.status !== "active") return json({ clientId: key.id, status: key.status });
       await db.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?1").bind(key.id).run();
       await appendAudit(db, key.tenant_id, { eventType: "key.revoked", actor: p.actor, resource: { type: "api_key", id: key.id }, action: "key.revoke", requestId, details: { self: key.id === p.keyId } });
