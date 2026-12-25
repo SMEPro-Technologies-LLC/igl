@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
-      - run: node --test gateway/runtime.test.mjs
+      - run: node --test gateway/*.test.mjs
       - run: docker build -f deploy/standalone/Dockerfile -t igl-standalone:ci .
 
   # The branch rule on main requires a check named "test". This job carries
