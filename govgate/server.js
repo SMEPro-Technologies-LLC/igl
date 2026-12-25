@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
 
 const DIMENSIONS = [
   "data_classes",
@@ -697,6 +698,9 @@ function sendToolResult(id, value, isError = false) {
   });
 }
 
+export { resolveRegimes, decisionFrom, proofSubject };
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", async (line) => {
   const request = (() => {
@@ -752,3 +756,4 @@ input.on("line", async (line) => {
     send({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Method not found" } });
   }
 });
+}
