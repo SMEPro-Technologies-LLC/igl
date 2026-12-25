@@ -243,7 +243,7 @@ database owner is still trusted. Retain external signed receipt checkpoints.
 `CI=true bash deploy/standalone/postgres-ha-smoke.sh` creates a disposable
 PostgreSQL primary and physical streaming standby, requires synchronous
 `remote_apply`, runs the whole platform/gateway lifecycle, and runs two
-independent runtime processes/connections against a synthetic WellReporter
+independent runtime instances/database pools against a synthetic WellReporter
 destination. It fences the original primary, promotes the standby, switches
 the test writer proxy and validates receipt persistence, audit continuity,
 cross-replica idempotency and rejection of a consumed grant without restarting
