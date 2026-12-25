@@ -66,7 +66,7 @@ export async function issueReceipt(db, signer, tenantId, { actor, authorityDecis
     auditHead,
     createdAt: nowIso(),
   };
-  const signed = { ...receipt, signer: signer.id, alg: "Ed25519", publicKey: signer.pub(), signature: signer.sign(DOMAIN_RECEIPT, receipt) };
+  const signed = { ...receipt, signer: signer.id, alg: "Ed25519", publicKey: signer.pub(), signature: await signer.sign(DOMAIN_RECEIPT, receipt) };
   await db.prepare("INSERT INTO receipts (id, tenant_id, body, created_at) VALUES (?1, ?2, ?3, ?4)").bind(receipt.receiptId, tenantId, JSON.stringify(signed), receipt.createdAt).run();
   return signed;
 }
