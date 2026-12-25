@@ -25,7 +25,7 @@ function b64urlJson(o) { return b64url(JSON.stringify(o)); }
 export function mintToken(signer, { tenantId, keyId, scopes, identityId = null, ttlSec = 3600 }) {
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: "EdDSA", typ: "JWT", kid: signer.id };
-  const claims = { iss: "https://auth.id-me.ai", sub: keyId, tid: tenantId, scope: scopes.join(" "), iat: now, exp: now + ttlSec, jti: uuid(), ...(identityId ? { identity: identityId } : {}) };
+  const claims = { iss: "https://auth.id-me.ai", aud: "igl-platform-api", sub: keyId, tid: tenantId, scope: scopes.join(" "), iat: now, exp: now + ttlSec, jti: uuid(), ...(identityId ? { identity: identityId } : {}) };
   const signingInput = b64urlJson(header) + "." + b64urlJson(claims);
   const sig = signer.signRaw(Buffer.from(signingInput, "utf8")).toString("base64url");
   return { token: signingInput + "." + sig, expiresIn: ttlSec, claims };
@@ -37,10 +37,10 @@ export function verifyToken(signer, token) {
   const [h, c, s] = parts;
   let header, claims;
   try { header = JSON.parse(Buffer.from(h, "base64url").toString("utf8")); claims = JSON.parse(Buffer.from(c, "base64url").toString("utf8")); } catch { return null; }
-  if (header.alg !== "EdDSA") return null;
+  if (!header || !claims || header.alg !== "EdDSA" || header.kid !== signer.id || claims.iss !== "https://auth.id-me.ai" || claims.aud !== "igl-platform-api" || typeof claims.scope !== "string" || typeof claims.sub !== "string" || typeof claims.tid !== "string") return null;
   if (!signer.verifyRaw(Buffer.from(h + "." + c, "utf8"), Buffer.from(s, "base64url"))) return null;
   const now = Math.floor(Date.now() / 1000);
-  if (typeof claims.exp !== "number" || claims.exp < now) return null;
+  if (typeof claims.exp !== "number" || claims.exp <= now) return null;
   return claims;
 }
 
@@ -73,9 +73,9 @@ export async function authenticate({ request, env, db, signer, route, url }) {
   } else {
     const claims = verifyToken(signer, cred.value);
     if (!claims) throw E.unauthorized("Invalid or expired access token.");
-    const key = await db.prepare("SELECT k.status, k.identity_id, k.jurisdiction, t.settings AS tenant_settings, t.jurisdiction AS tenant_jurisdiction FROM api_keys k JOIN tenants t ON t.id = k.tenant_id WHERE k.id = ?1").bind(claims.sub).first();
-    if (!key || key.status !== "active") throw E.unauthorized("The client behind this token is revoked.");
-    principal = { keyId: claims.sub, tenantId: claims.tid, scopes: claims.scope.split(" ").filter(Boolean), identityId: claims.identity || key.identity_id, jurisdiction: key.jurisdiction, via: "token", tenantSettings: JSON.parse(key.tenant_settings || "{}"), tenantJurisdiction: key.tenant_jurisdiction, actor: null };
+    const key = await db.prepare("SELECT k.status, k.identity_id, k.tenant_id, k.scopes, k.jurisdiction, t.environment, t.settings AS tenant_settings, t.jurisdiction AS tenant_jurisdiction FROM api_keys k JOIN tenants t ON t.id = k.tenant_id WHERE k.id = ?1").bind(claims.sub).first();
+    if (!key || key.status !== "active" || key.tenant_id !== claims.tid || (claims.identity && claims.identity !== key.identity_id) || key.environment !== (env.IGL_ENV || "production")) throw E.unauthorized("The token no longer matches the active client.");
+    principal = { keyId: claims.sub, tenantId: claims.tid, scopes: claims.scope.split(" ").filter(s => JSON.parse(key.scopes).includes(s)), identityId: key.identity_id, jurisdiction: key.jurisdiction, via: "token", tenantSettings: JSON.parse(key.tenant_settings || "{}"), tenantJurisdiction: key.tenant_jurisdiction, actor: null };
   }
 
   // scope check

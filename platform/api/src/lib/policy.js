@@ -75,7 +75,7 @@ function policyMatches(p, { action, resource, context }) {
 }
 
 export function evaluate(policies, { actor, action, resource, context = {}, facts = {} }) {
-  const ctx = { actor, action, resource, facts, ...context };
+  const ctx = { ...context, actor, action, resource, facts };
   const matched = policies.filter((p) => p.status === "active" && policyMatches(p, { action, resource, context: ctx }));
   let effect = null; const reasonCodes = []; const requiredApprovals = []; const obligations = new Set(); const ids = []; const policiesMatched = [];
   for (const p of matched) {
