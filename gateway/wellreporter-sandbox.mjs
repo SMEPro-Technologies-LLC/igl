@@ -1,12 +1,14 @@
 // Synthetic destination contract only. This service cannot submit real filings.
 import { createServer } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { canonical, safeEqual, sha256 } from "../platform/api/src/lib/crypto.js";
 import { verifyInvocation } from "./invocation.mjs";
 
-export async function startWellReporterSandbox({dbPath, tenantId, connectorId, signerId, publicKey, writeToken, readToken, reports, port=0}) {
+export async function startWellReporterSandbox({dbPath, tenantId, connectorId, signerId, publicKey, writeToken, readToken, reports, port=0, host="127.0.0.1", tls=null}) {
   if (![dbPath,tenantId,connectorId,signerId,publicKey,writeToken,readToken].every(x=>typeof x==="string"&&x.length>0) || writeToken===readToken || !Array.isArray(reports)) throw new Error("Invalid sandbox configuration");
+  if(!["127.0.0.1","::1"].includes(host)&&!tls)throw new Error("Non-loopback staging requires TLS");
   const catalog=new Map();
   for(const report of reports) {
     const {id,version,operatorId,period,leaseId,sourceLeaseIds}=report;
@@ -39,7 +41,7 @@ export async function startWellReporterSandbox({dbPath, tenantId, connectorId, s
   const select=db.prepare("SELECT * FROM sandbox_submissions WHERE tenant_id=? AND execution_id=?");
   const insert=db.prepare("INSERT INTO sandbox_submissions VALUES (?,?,?,?,?,?,?,?)");
   const config={tenantId,connectorId,signerId,publicKey,action:"production_report.submit"};
-  const server=createServer(async(req,res)=>{
+  const handler=async(req,res)=>{
     function reply(status,body) {res.writeHead(status,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));}
     try {
       const url=new URL(req.url,"http://127.0.0.1");
@@ -66,8 +68,10 @@ export async function startWellReporterSandbox({dbPath, tenantId, connectorId, s
       catch(err) { if(String(err.message).includes("UNIQUE constraint failed"))return reply(409,{error:"report_already_submitted"});throw err; }
       return reply(200,{executionId:e.executionId,accepted:true});
     } catch { if(!res.headersSent)reply(500,{error:"sandbox_error"});else res.destroy(); }
-  });
-  try{await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,"127.0.0.1",resolve);});}
+  };
+  const server=tls?createTlsServer({...tls,minVersion:"TLSv1.2"},handler):createServer(handler);
+  server.requestTimeout=30_000;server.headersTimeout=10_000;
+  try{await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,host,resolve);});}
   catch(err){db.close();throw err;}
-  return {baseUrl:"http://127.0.0.1:"+server.address().port,close:async()=>{await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));db.close();}};
+  return {baseUrl:(tls?"https":"http")+"://"+(host.includes(":")?"["+host+"]":host)+":"+server.address().port,close:async()=>{await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));db.close();}};
 }

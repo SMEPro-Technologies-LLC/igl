@@ -6,14 +6,14 @@ const MAX_REQUIREMENTS = 32;
 const MAX_CANDIDATES = 256;
 const MAX_APPROVAL_AGE_MS = 24 * 60 * 60 * 1000;
 
-export function roleMemberships(sqlite, tenantId, now = Date.now()) {
-  const rows = sqlite.prepare(`SELECT r.id AS relationshipId,r.from_id AS identityId,r.to_id AS roleId,
+export async function roleMemberships(db, tenantId, now = Date.now()) {
+  const {results:rows} = await db.prepare(`SELECT r.id AS relationshipId,r.from_id AS identityId,r.to_id AS roleId,
       r.effective_from AS starts,r.effective_to AS ends,i.type AS memberType
     FROM relationships r JOIN identities i ON i.id=r.from_id AND i.tenant_id=r.tenant_id
       JOIN identities role ON role.id=r.to_id AND role.tenant_id=r.tenant_id
     WHERE r.tenant_id=? AND r.type=? AND r.direction='directed' AND r.status='certified'
       AND i.status='active' AND role.status='active' AND role.type='other' AND role.schema_type=?
-    ORDER BY r.id`).all(tenantId,ROLE_RELATION,ROLE_SCHEMA);
+    ORDER BY r.id`).bind(tenantId,ROLE_RELATION,ROLE_SCHEMA).all();
   return rows.filter(r=>{
     const start=r.starts===null?-Infinity:Date.parse(r.starts);
     const end=r.ends===null?Infinity:Date.parse(r.ends);
@@ -40,13 +40,14 @@ export function hasQuorum(requirements, eligible) {
   return slots.every((_,i)=>assign(i,new Set()));
 }
 
-export function resolveApprovals(requirements, regulatoryApprovers, {actorId, memberships, identity}) {
+export async function resolveApprovals(requirements, regulatoryApprovers, {actorId, memberships, identity}) {
   const groups=new Map();
   for(const r of [...requirements,...regulatoryApprovers.map(identityId=>({identityId,count:1,roleId:null}))]) {
     if(!r || !!r.identityId===!!r.roleId || !Number.isSafeInteger(r.count)||r.count<1||r.count>MAX_REQUIREMENTS || (r.identityId&&r.count!==1))return null;
     const key=r.identityId?"identity:"+r.identityId:"role:"+r.roleId;
-    const candidates=[...new Set(r.identityId?[r.identityId]:memberships.filter(m=>m.roleId===r.roleId&&m.memberType==="person").map(m=>m.identityId))]
-      .filter(id=>id!==actorId&&identity(id)?.type==="person").sort();
+    const possible=[...new Set(r.identityId?[r.identityId]:memberships.filter(m=>m.roleId===r.roleId&&m.memberType==="person").map(m=>m.identityId))].sort();
+    const candidates=[];
+    for(const id of possible)if(id!==actorId&&(await identity(id))?.type==="person")candidates.push(id);
     if(candidates.length>MAX_CANDIDATES)return null;
     const previous=groups.get(key);
     groups.set(key,{authorityType:r.identityId?"named-human":"certified-role",identityId:r.identityId??null,roleId:r.roleId??null,count:Math.max(r.count,previous?.count??0),candidates});
@@ -57,13 +58,13 @@ export function resolveApprovals(requirements, regulatoryApprovers, {actorId, me
   return {requirements:resolved,approvers};
 }
 
-export function activeApprovalIds(sqlite,row,requirements,now=Date.now()) {
-  const approved=sqlite.prepare(`SELECT a.approver_id,a.created_at,k.scopes FROM runtime_approvals a
+export async function activeApprovalIds(db,row,requirements,now=Date.now()) {
+  const {results:approved}=await db.prepare(`SELECT a.approver_id,a.created_at,k.scopes FROM runtime_approvals a
     JOIN api_keys k ON k.id=a.key_id AND k.tenant_id=a.tenant_id AND k.identity_id=a.approver_id
     JOIN identities i ON i.id=a.approver_id AND i.tenant_id=a.tenant_id
     WHERE a.execution_id=? AND a.tenant_id=? AND a.decision='approve' AND a.request_hash=?
       AND a.policy_hash=? AND k.status='active' AND i.status='active' AND i.type='person'`)
-    .all(row.id,row.tenant_id,row.request_hash,row.policy_hash);
+    .bind(row.id,row.tenant_id,row.request_hash,row.policy_hash).all();
   const candidateIds=new Set(requirements.flatMap(r=>r.candidates));
   return new Set(approved.filter(a=>{
     const time=Date.parse(a.created_at);

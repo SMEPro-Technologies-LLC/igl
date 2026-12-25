@@ -9,7 +9,10 @@ import { RuntimeClient } from "./client.mjs";
 import { verifyInvocation } from "./invocation.mjs";
 import { ServiceSigner, DOMAIN_RECEIPT } from "../platform/api/src/lib/crypto.js";
 
-test("standalone platform and protected execution lifecycle",async t=>{
+const postgresUrl=process.env.IGL_TEST_POSTGRES_URL;
+const pgSigner=ServiceSigner.generate("igl-postgres-test");
+const pgEnv=postgresUrl?{IGL_STORAGE:"postgres",IGL_POSTGRES_URL:postgresUrl,IGL_POSTGRES_MIGRATE:"1",SIGNER_ID:pgSigner.id,SIGNING_KEY_PEM:pgSigner.toPem()}:{};
+for(const storage of ["sqlite",...(postgresUrl?["postgres"]:[])])test("standalone platform and protected execution lifecycle ("+storage+")",async t=>{
   const dir=mkdtempSync(join(tmpdir(),"igl-runtime-"));
   const dbPath=join(dir,"db.sqlite");
   let rt, calls=0, acknowledge=true, verifyApplied=true, proofAvailable=true;
@@ -34,7 +37,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   });
   await new Promise(resolve=>destination.listen(0,"127.0.0.1",resolve));
   t.after(async()=>{if(rt)await rt.close();await new Promise(resolve=>destination.close(resolve));rmSync(dir,{recursive:true,force:true});});
-  const env={IGL_ENV:"sandbox",RATE_BURST:"100000",WRITE_SECRET:"write-test",READ_SECRET:"read-test"};
+  const env={IGL_ENV:"sandbox",RATE_BURST:"100000",WRITE_SECRET:"write-test",READ_SECRET:"read-test",...(storage==="postgres"?pgEnv:{})};
   const proof=async who=>({verified:proofAvailable,level:2,verified_at:new Date().toISOString(),evidence_ref:"synthetic-proof:"+who});
   const start=()=>startRuntime({env,dbPath,port:0,test:true,proof});
   rt=await start();
@@ -136,7 +139,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   verifyApplied=true;
   assert.equal((await asAgent("POST",p2+"/verify",{},200)).status,"verified");assert.equal(calls,2);
   await asAgent("GET",p2+"/context",undefined,200);
-  rt.sqlite.prepare("UPDATE runtime_context_refs SET expires_at=? WHERE execution_id=?").run(Date.now()-1,next.executionId);
+  await rt.db.prepare("UPDATE runtime_context_refs SET expires_at=? WHERE execution_id=?").bind(Date.now()-1,next.executionId).run();
   await asAgent("GET",p2+"/context",undefined,404);
   // Explicit regulatory deny blocks a policy allow/conditional.
   makeCatalog("deny");
@@ -169,7 +172,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   await approve("POST",expiredPath+"/approve",{decision:"approve",requestHash:expired.requestHash,policyHash:expiredDetail.policyHash},200);
   const expiredGrant=(await asAgent("POST",expiredPath+"/grant",{},200)).grant;
   // Test the clock boundary without sleeping 60s. Never modify production state.
-  rt.sqlite.prepare("UPDATE runtime_executions SET grant_exp=? WHERE id=?").run(Date.now()-1,expired.executionId);
+  await rt.db.prepare("UPDATE runtime_executions SET grant_exp=? WHERE id=?").bind(Date.now()-1,expired.executionId).run();
   await asAgent("POST",expiredPath+"/dispatch",{grant:expiredGrant},409);
   assert.equal(calls,2);
   const revocable=await request(op,"revocable");
@@ -245,4 +248,131 @@ test("standalone platform and protected execution lifecycle",async t=>{
   await call("POST",recoveryPath+"/verify",{},b.apiKey,b.tenantId,404);
   verifyApplied=true;
   assert.equal((await admin("POST",recoveryPath+"/verify",{},200)).status,"verified");assert.equal(calls,3);
+});
+
+test("shared PostgreSQL replicas enforce WellReporter staging end to end", {skip:!postgresUrl}, async t=>{
+  const {startWellReporterSandbox}=await import("./wellreporter-sandbox.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const {canonical,sha256,GENESIS}=await import("../platform/api/src/lib/crypto.js");
+  const {rowToEvent,eventBody}=await import("../platform/api/src/lib/audit.js");
+  const dir=mkdtempSync(join(tmpdir(),"igl-staging-ha-"));
+  const dbPath=join(dir,"wellreporter.sqlite");
+  const env={IGL_ENV:"sandbox",RATE_BURST:"100000",WR_WRITE:"fixture-write-only",WR_READ:"fixture-read-only",...pgEnv};
+  const promotion=process.env.IGL_TEST_FAILOVER_SCRIPT;
+  let proxy, switchPrimary;
+  if(promotion){
+    const {createServer,connect}=await import("node:net");
+    const uri=new URL(postgresUrl),connections=new Set();let target=Number(uri.port);
+    assert.ok(Number(process.env.IGL_TEST_POSTGRES_STANDBY_PORT)>0);
+    proxy=createServer(client=>{
+      const server=connect(target,"127.0.0.1");connections.add(client);connections.add(server);
+      for(const [socket,peer] of [[client,server],[server,client]]){
+        socket.on("error",()=>peer.destroy());socket.on("close",()=>{connections.delete(socket);peer.destroy();});
+      }
+      client.pipe(server).pipe(client);
+    });
+    await new Promise(resolve=>proxy.listen(0,"127.0.0.1",resolve));
+    uri.hostname="127.0.0.1";uri.port=String(proxy.address().port);env.IGL_POSTGRES_URL=uri.href;
+    switchPrimary=()=>{target=Number(process.env.IGL_TEST_POSTGRES_STANDBY_PORT);for(const socket of connections)socket.destroy();};
+    t.after(()=>{for(const socket of connections)socket.destroy();proxy.close();});
+  }
+  const proof=async who=>({verified:true,level:2,verified_at:new Date().toISOString(),evidence_ref:"synthetic-proof:"+who});
+  const launch=()=>startRuntime({env,port:0,test:true,proof});
+  let a=await launch(),b,destination;
+  t.after(async()=>{await Promise.allSettled([a?.close(),b?.close(),destination?.close()]);rmSync(dir,{recursive:true,force:true});});
+  async function call(rt,method,path,body,key,tenant,expected,headers={}){
+    const r=await fetch(rt.baseUrl+path,{method,headers:{"content-type":"application/json",...(key?{authorization:"Bearer "+key,"x-igl-tenant-id":tenant}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
+    const out=await r.json();if(expected!==undefined)assert.equal(r.status,expected,method+" "+path+": "+JSON.stringify(out));return {httpStatus:r.status,...out};
+  }
+  const tenant=await call(a,"POST","/sandbox/signup",{organization:"Synthetic WellReporter operator",email:"fixture@example.invalid"},null,null,201);
+  const foreign=await call(a,"POST","/sandbox/signup",{organization:"Other tenant",email:"other@example.invalid"},null,null,201);
+  const admin=(rt,method,path,body,status)=>call(rt,method,path,body,tenant.apiKey,tenant.tenantId,status);
+  const supervisor=await admin(a,"POST","/v1/identities",{type:"person",displayName:"Staging supervisor"},201);
+  const agent=await admin(a,"POST","/v1/identities",{type:"system",displayName:"Staging reporting agent"},201);
+  const actorKey=await admin(a,"POST","/admin/keys",{identityId:agent.id,scopes:["igl.execute","igl.read"]},201);
+  const approverKey=await admin(a,"POST","/admin/keys",{identityId:supervisor.id,scopes:["igl.execute","igl.read"]},201);
+  await admin(a,"POST","/v1/policies",{name:"Filing supervisor approval",version:"1",status:"active",effect:"conditional",rule:{actions:["production_report.submit"],resourceTypes:["production_report"],approvals:[{authorityType:"supervisor",identityId:supervisor.id,count:1}]}},201);
+  const base={id:"synthetic-november",version:"v3",operatorId:"synthetic-operator",period:"2026-11",leaseId:"lease-a",sourceLeaseIds:["lease-a","lease-a"]};
+  destination=await startWellReporterSandbox({dbPath,tenantId:tenant.tenantId,connectorId:"wellreporter",signerId:a.signer.id,publicKey:a.signer.pub(),writeToken:env.WR_WRITE,readToken:env.WR_READ,reports:[base,{...base,version:"v4",sourceLeaseIds:["foreign-lease"]}]});
+  const dimensions={data_classes:["test"],action_types:["filing"],subject_regions:["US-TX"],org_regions:["US-TX"],destination_regions:["US-TX"],sectors:["energy"]};
+  env.IGL_CONNECTORS_FILE=join(dir,"connectors.json");env.IGL_CATALOG_FILE=join(dir,"catalog.json");
+  writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"wellreporter",tenantId:tenant.tenantId,action:"production_report.submit",resourceType:"production_report",dimensions,parameters:{operatorId:{type:"string",required:true,maxLength:80},period:{type:"string",required:true,maxLength:7}},submitUrl:destination.baseUrl+"/submit",verifyUrl:destination.baseUrl+"/verify",credentialEnv:"WR_WRITE",verifyCredentialEnv:"WR_READ",requiresSignedInvocation:true}]));
+  writeFileSync(env.IGL_CATALOG_FILE,JSON.stringify({version:"fixture-1",entries:[{id:"test",regulator:"synthetic",jurisdiction:"US-TX",instrument:"fixture",version:"1",reviewed_on:new Date().toISOString(),triggers:dimensions,policy:{effect:"allow",min_assurance:2,required_scopes:["report:submit"]}}]}));
+  // Real RS256 access-token validation against an operator-pinned staging issuer.
+  const {generateKeyPairSync,sign}=await import("node:crypto");
+  const issuer="https://staging-issuer.example.invalid",audience="igl-staging";
+  const {privateKey,publicKey:issuerPublicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+  env.IGL_OIDC_FILE=join(dir,"oidc.json");env.IGL_REQUIRE_OIDC="1";
+  writeFileSync(env.IGL_OIDC_FILE,JSON.stringify({issuers:[{issuer,audience,keys:[{...issuerPublicKey.export({format:"jwk"}),kid:"staging",alg:"RS256"}],bindings:[
+    {subject:"agent",clientId:"staging-agent",tenantId:tenant.tenantId,keyId:actorKey.clientId,identityId:agent.id,kind:"workload",scopes:["igl.execute","igl.read"]},
+    {subject:"supervisor",clientId:"staging-supervisor",tenantId:tenant.tenantId,keyId:approverKey.clientId,identityId:supervisor.id,kind:"person",scopes:["igl.execute","igl.read"]}
+  ]}]}));
+  const token=(subject,overrides={})=>{
+    const now=Math.floor(Date.now()/1000);
+    const parts=[{alg:"RS256",typ:"at+jwt",kid:"staging"},{iss:issuer,aud:audience,sub:subject,client_id:"staging-"+subject,scope:"igl.execute igl.read",iat:now,exp:now+300,...overrides}].map(x=>Buffer.from(JSON.stringify(x)).toString("base64url")).join(".");
+    return parts+"."+sign("sha256",Buffer.from(parts),privateKey).toString("base64url");
+  };
+  await a.close();a=await launch();b=await launch();
+  const delegation=await admin(a,"POST","/v1/delegations",{principalId:tenant.identityId,agentId:agent.id,connectorId:"wellreporter",action:"production_report.submit",resourceType:"production_report",resourceId:base.id,scopes:["report:submit"],expiresAt:new Date(Date.now()+3600_000).toISOString()},201);
+  const op={delegationId:delegation.delegationId,connectorId:"wellreporter",action:"production_report.submit",resource:{type:"production_report",id:base.id,version:base.version},parameters:{operatorId:base.operatorId,period:base.period}};
+  const act=(rt,method,path,body,status,headers)=>call(rt,method,path,body,token("agent"),tenant.tenantId,status,headers);
+  const approve=(rt,method,path,body,status)=>call(rt,method,path,body,token("supervisor"),tenant.tenantId,status);
+  const propose=(rt,operation,idem,status)=>act(rt,"POST","/v1/executions",operation,status,{"idempotency-key":idem});
+  const count=()=>{const db=new DatabaseSync(dbPath,{readOnly:true});try{return db.prepare("SELECT count(*) AS n FROM sandbox_submissions").get().n;}finally{db.close();}};
+  assert.equal((await fetch(destination.baseUrl+"/submit",{method:"POST",headers:{authorization:"Bearer "+env.WR_WRITE,"content-type":"application/json"},body:JSON.stringify({operation:op})})).status,403);
+  await call(b,"POST","/v1/executions",op,token("agent"),foreign.tenantId,403,{"idempotency-key":"cross-tenant"});
+  await call(a,"POST","/v1/executions",op,actorKey.apiKey,tenant.tenantId,401,{"idempotency-key":"local-key"});
+  await call(a,"POST","/v1/executions",op,token("agent",{aud:"wrong"}),tenant.tenantId,401,{"idempotency-key":"bad-issuer"});
+  const requests=await Promise.all([propose(a,op,"same"),propose(b,op,"same")]);
+  assert.deepEqual(requests.map(r=>r.httpStatus).sort(),[200,201]);assert.equal(requests[0].executionId,requests[1].executionId);
+  const item=requests[0],path="/v1/executions/"+item.executionId;
+  assert.equal(item.status,"awaiting_approval");
+  await act(b,"POST",path+"/grant",{},409);
+  await propose(b,{...op,resource:{...op.resource,version:"v4"}},"same",409);
+  const pending=await approve(b,"GET",path,undefined,200);
+  const approval={decision:"approve",requestHash:item.requestHash,policyHash:pending.policyHash};
+  await act(a,"POST",path+"/approve",approval,403);
+  await approve(a,"POST",path+"/approve",{...approval,requestHash:"altered"},409);
+  assert.equal(count(),0);
+  assert.equal((await approve(b,"POST",path+"/approve",approval,200)).status,"approved");
+  const grant=(await act(a,"POST",path+"/grant",{},200)).grant;
+  const results=await Promise.all([act(a,"POST",path+"/dispatch",{grant}),act(b,"POST",path+"/dispatch",{grant})]);
+  assert.deepEqual(results.map(r=>r.httpStatus).sort(),[200,409]);
+  const final=results.find(r=>r.status==="verified");assert.ok(final);assert.equal(count(),1);
+  // An optional physical standby drill preserves the stable writer endpoint.
+  // CI provisions PostgreSQL and synchronously replicates committed records.
+  if(promotion){
+    const {execFileSync}=await import("node:child_process");
+    execFileSync("bash",[promotion],{stdio:"inherit",timeout:60_000});
+    switchPrimary();
+    let ready=false;
+    for(let i=0;i<30&&!ready;i++){
+      try{ready=(await fetch(b.baseUrl+"/v1/runtime/ready")).ok;}catch{}
+      if(!ready)await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.ok(ready,"existing replica reconnected to promoted database");
+    assert.equal((await b.db.prepare("SELECT pg_is_in_recovery() AS standby").first()).standby,false);
+    assert.equal((await act(a,"GET",path,undefined,200)).status,"verified");
+  }
+  await a.close();a=null;
+  const receipt=await act(b,"GET","/v1/audit/receipts/"+final.receiptId,undefined,200);
+  const {signature,publicKey,signer,alg,httpStatus,...body}=receipt;
+  assert.equal(ServiceSigner.verify(DOMAIN_RECEIPT,body,publicKey,signature),true);
+  const rows=(await b.db.prepare("SELECT * FROM audit_events WHERE tenant_id=? ORDER BY seq").bind(tenant.tenantId).all()).results;
+  let head=GENESIS;
+  rows.forEach((row,seq)=>{const event=rowToEvent(row);assert.equal(row.seq,seq);assert.equal(event.previousHash,head);head=sha256(head+canonical({type:event.eventType,body:eventBody(event)}));assert.equal(event.eventHash,head);});
+  assert.equal(head,body.auditHead.eventHash);
+  await assert.rejects(b.db.prepare("UPDATE audit_events SET event_hash=? WHERE tenant_id=?").bind("tampered",tenant.tenantId).run(),/immutable|append.only/i);
+  await act(b,"POST",path+"/dispatch",{grant},409);
+  const mismatch=await propose(b,{...op,resource:{...op.resource,version:"v4"}},"mismatch",201);
+  const mismatchPath="/v1/executions/"+mismatch.executionId;
+  const exact=await approve(b,"GET",mismatchPath,undefined,200);
+  await approve(b,"POST",mismatchPath+"/approve",{decision:"approve",requestHash:mismatch.requestHash,policyHash:exact.policyHash},200);
+  const badGrant=(await act(b,"POST",mismatchPath+"/grant",{},200)).grant;
+  const blocked=await act(b,"POST",mismatchPath+"/dispatch",{grant:badGrant},200);assert.equal(blocked.status,"unverified");assert.equal(count(),1);
+  const denied=await propose(b,{...op,resource:{...op.resource,version:"v3"}},"denied",201);
+  const deniedPath="/v1/executions/"+denied.executionId;
+  const deniedState=await approve(b,"GET",deniedPath,undefined,200);
+  await approve(b,"POST",deniedPath+"/approve",{decision:"reject",requestHash:denied.requestHash,policyHash:deniedState.policyHash},200);
+  await act(b,"POST",deniedPath+"/grant",{},409);assert.equal(count(),1);
 });
