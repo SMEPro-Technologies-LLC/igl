@@ -129,6 +129,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       validate(body, { fields: { scopes: { type: "array" }, label: { type: "string" }, identityId: { type: "string", uuid: true }, jurisdiction: { type: "string" } } });
       const scopes = (body.scopes || SCOPES).filter((s) => SCOPES.includes(s));
       if (!scopes.length) throw E.unprocessable("scopes must include at least one of " + SCOPES.join(", "), { code: "validation" });
+      if (body.identityId && !await db.prepare("SELECT id FROM identities WHERE tenant_id=?1 AND id=?2 AND status='active'").bind(p.tenantId, body.identityId).first()) throw E.notFound("No active identity in this tenant.");
       const key = await issueKey(db, env, { tenantId: p.tenantId, scopes, label: body.label, identityId: body.identityId ?? null, jurisdiction: body.jurisdiction ?? null });
       await appendAudit(db, p.tenantId, { eventType: "key.issued", actor: p.actor, resource: { type: "api_key", id: key.id }, action: "key.issue", requestId, details: { scopes, label: body.label ?? null } });
       return json({ clientId: key.id, apiKey: key.secret, scopes, tenantId: p.tenantId }, 201);

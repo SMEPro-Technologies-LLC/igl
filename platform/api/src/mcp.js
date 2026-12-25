@@ -45,6 +45,7 @@ async function invoke(h, operationId, { params = {}, query = {}, body = null }) 
 }
 
 export async function toolCall(h, name, args, checkScopes) {
+  if (h.ctx?.runtimeMcp?.has(name)) return h.ctx.runtimeMcp.call(h, name, args);
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new ApiError(404, "Unknown tool", `No tool named ${name}.`);
   checkScopes(routeFor(tool.op));
@@ -72,7 +73,7 @@ export async function handleMcp(h, msg, checkScopes) {
   switch (msg.method) {
     case "initialize": return { status: 200, body: rpcResult(msg.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { ...SERVER_INFO, contract: CONTRACT_VERSION } }) };
     case "ping": return { status: 200, body: rpcResult(msg.id, {}) };
-    case "tools/list": return { status: 200, body: rpcResult(msg.id, { tools: TOOLS.map(({ op, ...t }) => t) }) };
+    case "tools/list": return { status: 200, body: rpcResult(msg.id, { tools: [...TOOLS.map(({ op, ...t }) => t), ...(h.ctx?.runtimeMcp?.toolsFor(h.principal) || [])] }) };
     case "tools/call": {
       const { name, arguments: args } = msg.params || {};
       try {

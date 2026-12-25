@@ -50,7 +50,7 @@ async function decide(db, signer, tenantId, principal, action, resource, context
      here and now. The refusal gets the same record a success gets: a signed
      receipt and an entry in the tenant's hash chain, written BEFORE the 403
      leaves, so there is no refusal without a durable, verifiable trace. */
-  const refused = decision.effect === "deny" || (refuseOnEscalate && decision.effect === "escalate");
+  const refused = decision.effect === "deny" || (refuseOnEscalate && decision.effect !== "allow");
   let receipt = null;
   if (refused) {
     receipt = await issueReceipt(db, signer, tenantId, { actor: principal.actor, authorityDecision: decision, policiesEvaluated: policies.map((p) => p.id) });
@@ -82,8 +82,8 @@ async function serveProjection(h, identity, { explain = false } = {}) {
   const purpose = await getPurpose(db, principal.tenantId, purposeId);
   const nodeBudget = Math.min(Math.max(Number(url.searchParams.get("nodeBudget") || principal.tenantSettings.nodeBudget || 50), 1), 500);
   const maxDepth = Math.min(Math.max(Number(url.searchParams.get("maxDepth") || 1), 0), 4);
-  const { decision, policies, receipt: refusalReceipt } = await decide(db, signer, principal.tenantId, principal, "projection.read", { type: "identity", id: identity.id }, { purpose: purpose.id }, { requestId });
-  if (decision.effect === "deny") throw refusal("A policy denies projecting this identity for this purpose.", "policy_denied", decision, refusalReceipt);
+  const { decision, policies, receipt: refusalReceipt } = await decide(db, signer, principal.tenantId, principal, "projection.read", { type: "identity", id: identity.id }, { purpose: purpose.id }, { requestId, refuseOnEscalate: true });
+  if (decision.effect !== "allow") throw refusal("A policy does not permit projecting this identity for this purpose.", decision.effect === "deny" ? "policy_denied" : "policy_escalate", decision, refusalReceipt);
   const p = await project(db, principal.tenantId, { identity, purpose, principal, nodeBudget, maxDepth, explain });
   if (explain) return { status: 200, body: { identityId: identity.id, purpose: purpose.id, considered: p.considered, truncated: p.truncated } };
   const receipt = await issueReceipt(db, signer, principal.tenantId, { actor: principal.actor, authorityDecision: decision, policiesEvaluated: policies.map((x) => x.id), evidenceIds: [], output: p.admitted });
@@ -505,7 +505,7 @@ export const handlers = {
     const agent = rowToAgent(row);
     if (agent.status !== "active") throw E.conflict(`Agent is ${agent.status}.`, { code: "agent_not_active" });
     validate(body, { required: ["instruction"], fields: { instruction: { type: "string", maxLength: 8000 }, input: { type: "object" }, resourceScope: { type: "array" }, requireApproval: { type: "boolean" } } });
-    const actor = checkActor(body.actor) || principal.actor;
+    const actor = principal.actor;
     const run = await createRun(db, principal.tenantId, "agent", { agentId: agent.id, instruction: body.instruction, input: body.input || {}, resourceScope: body.resourceScope || [], actor });
     const { decision, policies, receipt: refusalReceipt } = await decide(db, signer, principal.tenantId, { ...principal, actor }, "agent.invoke", { type: "agent", id: agent.id }, { capabilities: agent.capabilities }, { requestId });
     await appendAudit(db, principal.tenantId, { eventType: "agent.invoked", actor, resource: { type: "agent", id: agent.id }, action: "agent.invoke", requestId, decisionId: decision.decisionId, details: { runId: run.id, effect: decision.effect } });
@@ -539,11 +539,16 @@ export const handlers = {
     const wf = rowToWorkflow(row);
     if (wf.status !== "active") throw E.conflict(`Workflow is ${wf.status}; only active workflows run.`, { code: "workflow_not_active" });
     validate(body || {}, { fields: { input: { type: "object" }, dryRun: { type: "boolean" } } });
-    const actor = checkActor(body?.actor) || principal.actor;
+    const actor = principal.actor;
     const run = await createRun(db, principal.tenantId, "workflow", { workflowId: wf.id, input: body?.input || {}, dryRun: !!body?.dryRun, actor });
     const { decision, policies, receipt: refusalReceipt } = await decide(db, signer, principal.tenantId, { ...principal, actor }, "workflow.run", { type: "workflow", id: wf.id }, {}, { requestId });
     await appendAudit(db, principal.tenantId, { eventType: "workflow.run_requested", actor, resource: { type: "workflow", id: wf.id }, action: "workflow.run", requestId, decisionId: decision.decisionId, details: { runId: run.id, dryRun: !!body?.dryRun, effect: decision.effect } });
     if (decision.effect === "deny") { await finishRun(db, run.id, { status: "failed", error: { type: "https://id-me.ai/problems/policy_denied", title: "Denied by policy", status: 403, detail: decision.reasonCodes.join(", "), traceId: requestId, decisionId: decision.decisionId, receiptId: refusalReceipt.receiptId }, governance: refusalReceipt }); return { status: 202, body: await loadRun(db, principal.tenantId, run.id) }; }
+    if (decision.effect !== "allow") {
+      await db.prepare("UPDATE runs SET status = 'awaiting_approval', governance = ?1 WHERE id = ?2").bind(JSON.stringify(await issueReceipt(db, signer, principal.tenantId, { actor, authorityDecision: decision, policiesEvaluated: policies.map((p) => p.id) })), run.id).run();
+      await emit(db, ctx, principal.tenantId, "approvalRequired", { runId: run.id, requirements: decision.requiredApprovals });
+      return { status: 202, body: await loadRun(db, principal.tenantId, run.id) };
+    }
     ctx.waitUntil(executeWorkflowRun(h, run.id, wf, actor, body || {}, decision, policies));
     return { status: 202, body: await loadRun(db, principal.tenantId, run.id) };
   },
@@ -611,11 +616,11 @@ async function intelligence(h, kind, async) {
   const { db, env, ctx, principal, body, requestId, signer } = h;
   validate(body, { required: ["question"], fields: { question: { type: "string", maxLength: 8000 }, scope: { type: "object" }, filters: { type: "array" }, maxHops: { type: "integer", min: 0, max: 12 }, asOf: { type: "string", datetime: true }, requireCitations: { type: "boolean" }, minimumConfidence: { type: "number", min: 0, max: 1 }, modelPreference: { type: "string" }, purpose: { type: "string" } } });
   (body.filters || []).forEach((f, i) => validate(f, { required: ["field", "operator", "value"], fields: { field: { type: "string" }, operator: { type: "string", enum: ["eq", "ne", "in", "not_in", "gt", "gte", "lt", "lte", "contains", "exists", "between"] } } }, `filters[${i}]`));
-  const actor = checkActor(body.actor) || principal.actor;
+  const actor = principal.actor;
   if (body.purpose) await getPurpose(db, principal.tenantId, body.purpose);
   const { decision, policies, receipt: refusalReceipt } = await decide(db, signer, principal.tenantId, { ...principal, actor }, `intelligence.${kind}`, { type: "intelligence", id: kind }, { purpose: body.purpose ?? null, scope: body.scope || {} }, { requestId, refuseOnEscalate: true });
   if (decision.effect === "deny") throw refusal("A policy denies this intelligence request.", "policy_denied", decision, refusalReceipt);
-  if (decision.effect === "escalate") throw refusal("A policy requires escalation before this request can run.", "policy_escalate", decision, refusalReceipt);
+  if (decision.effect !== "allow") throw refusal("A policy requires approval or escalation before this request can run.", "policy_escalate", decision, refusalReceipt);
   if (!async) {
     const result = await runIntelligence(db, env, principal.tenantId, kind, body);
     const receipt = await issueReceipt(db, signer, principal.tenantId, { actor, authorityDecision: decision, policiesEvaluated: policies.map((p) => p.id), evidenceIds: result.findings.map((f) => f.id), output: { answer: result.answer, citations: result.citations.map((c) => c.sourceId) } });
