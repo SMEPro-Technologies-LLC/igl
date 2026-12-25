@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { startRuntime } from "../deploy/standalone/server.mjs";
+import { verifyInvocation } from "./invocation.mjs";
 import { ServiceSigner, DOMAIN_RECEIPT } from "../platform/api/src/lib/crypto.js";
 
 test("standalone platform and protected execution lifecycle",async t=>{
@@ -17,7 +18,11 @@ test("standalone platform and protected execution lifecycle",async t=>{
     if(req.method==="POST" && req.url==="/submit"){
       assert.equal(req.headers.authorization,"Bearer write-test");
       let body="";for await(const part of req)body+=part;
-      const operation=JSON.parse(body);calls++;
+      const operation=JSON.parse(body);
+      assert.equal(verifyInvocation(operation,{signerId:rt.signer.id,publicKey:rt.signer.pub(),tenantId:operation.tenantId,connectorId:"fixture",action:"report.submit"}),true);
+      assert.equal(operation.authorization.claims.executionId,operation.executionId);
+      assert.ok(operation.authorization.claims.receiptId);
+      calls++;
       applied.set(operation.executionId,{executionId:operation.executionId,tenantId:operation.tenantId,requestHash:operation.requestHash,resource:operation.operation.resource,status:"applied",evidenceRef:"fixture:"+operation.executionId});
       res.statusCode=acknowledge?200:503;return res.end(JSON.stringify({executionId:operation.executionId,accepted:acknowledge}));
     }
@@ -62,7 +67,7 @@ test("standalone platform and protected execution lifecycle",async t=>{
   const origin="http://127.0.0.1:"+destination.address().port;
   const makeCatalog=(effect="allow",date=new Date().toISOString())=>writeFileSync(env.IGL_CATALOG_FILE,JSON.stringify({version:"fixture-1",entries:[{id:"test",regulator:"synthetic",jurisdiction:"US-TX",instrument:"fixture",version:"1",reviewed_on:date,triggers:dimensions,policy:{effect,min_assurance:2,required_scopes:["report:submit"]}}]}));
   makeCatalog();
-  writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"fixture",tenantId:a.tenantId,action:"report.submit",resourceType:"report",dimensions,parameters:{period:{type:"string",required:true,maxLength:7}},submitUrl:origin+"/submit",verifyUrl:origin+"/verify",credentialEnv:"WRITE_SECRET",verifyCredentialEnv:"READ_SECRET"}]));
+  writeFileSync(env.IGL_CONNECTORS_FILE,JSON.stringify([{id:"fixture",tenantId:a.tenantId,action:"report.submit",resourceType:"report",dimensions,parameters:{period:{type:"string",required:true,maxLength:7}},submitUrl:origin+"/submit",verifyUrl:origin+"/verify",credentialEnv:"WRITE_SECRET",verifyCredentialEnv:"READ_SECRET",requiresSignedInvocation:true}]));
   await rt.close();rt=await start();
   const delegation=await admin("POST","/v1/delegations",{principalId:a.identityId,agentId:agent.id,connectorId:"fixture",action:"report.submit",resourceType:"report",resourceId:"r1",scopes:["report:submit"],expiresAt:new Date(Date.now()+3600_000).toISOString()},201);
   const op={delegationId:delegation.delegationId,connectorId:"fixture",action:"report.submit",resource:{type:"report",id:"r1",version:"v3"},parameters:{period:"2026-11"}};

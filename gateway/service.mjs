@@ -8,6 +8,7 @@ import { evaluate, rowToPolicy } from "../platform/api/src/lib/policy.js";
 import { appendAudit, issueReceipt, storeDecision } from "../platform/api/src/lib/audit.js";
 import { resolveRegimes, decisionFrom, proofSubject } from "../govgate/server.js";
 import { transaction } from "../deploy/standalone/sqlite.mjs";
+import { issueInvocation } from "./invocation.mjs";
 import { submit, verify, checkParameters } from "./connectors.mjs";
 import { roleMemberships, resolveApprovals, hasQuorum, activeApprovalIds } from "./approvals.mjs";
 
@@ -195,12 +196,16 @@ export function createGateway({ sqlite, db, env, signer, connectors, catalogPath
       const a=await recheck(p,row); requireApprovals(row,a);
       tx(()=>{row=find(p,row.id);if(row.status!=="ready"||row.grant_id!==b.grant.claims.grantId||row.grant_exp<=Date.now())throw E.conflict("Grant is consumed or expired");requireApprovals(row,a);run("UPDATE runtime_executions SET status='dispatching',grant_json=NULL,updated_at=? WHERE id=?",nowIso(),row.id);});
       // Durable admission evidence must exist before the destination sees a call.
-      await evidence(p,find(p,row.id),"dispatch_started",{grantId:b.grant.claims.grantId});
+      const dispatchReceipt=await evidence(p,find(p,row.id),"dispatch_started",{grantId:b.grant.claims.grantId});
       let latest;
       try { latest=await recheck(p,row); requireApprovals(row,latest); if(row.grant_exp<=Date.now())throw E.conflict("Grant expired before connector invocation"); }
       catch(error) { run("UPDATE runtime_executions SET status='invalidated',updated_at=? WHERE id=? AND status='dispatching'",nowIso(),row.id); await evidence(p,find(p,row.id),"invalidated"); throw error; }
       let ack=false;
-      try { ack=await submit(latest.c,{executionId:row.id,tenantId:p.tenantId,requestHash:row.request_hash,operation:JSON.parse(row.request_json)}); } catch { /* never retry a potentially applied operation */ }
+      try {
+        const envelope={executionId:row.id,tenantId:p.tenantId,requestHash:row.request_hash,operation:JSON.parse(row.request_json)};
+        if(latest.c.requiresSignedInvocation) envelope.authorization=issueInvocation(signer,envelope,{policyHash:row.policy_hash,grantId:b.grant.claims.grantId,receiptId:dispatchReceipt.receiptId,expiresAt:row.grant_exp});
+        ack=await submit(latest.c,envelope);
+      } catch { /* never retry a potentially applied operation */ }
       return json(await reconcile(p,row,latest.c,ack));
     }
     if (action==="verify" && request.method==="POST") {

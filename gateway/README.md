@@ -184,3 +184,32 @@ destination idempotency by executionId, not merely trust the payload.
 - Receipt signatures establish recorded evidence integrity, not truthful
   source data or destination behavior. Pin trust to the configured signing key
   rather than trusting a public key embedded in a receipt alone.
+
+## Destination-side enforcement and WellReporter synthetic reference
+
+Set `requiresSignedInvocation: true` in an operator-installed connector manifest
+to attach a destination-only Ed25519 authorization to each dispatch envelope.
+It binds the exact operation hash, tenant, connector, action, policy
+fingerprint, consumed grant, durable dispatch receipt, and a lifetime of at
+most 15 seconds. This authorization is never returned to the agent. A
+destination must independently pin the runtime signer ID and public key,
+verify all claims and the operation hash, and enforce durable idempotency;
+the bearer write credential alone is insufficient. Pinning must use trusted
+deployment configuration, not a key supplied by the request. A manifest
+change invalidates existing grants and approvals; migrate pending executions
+with new evaluations. A destination that does not implement this contract
+still depends on isolation of its connector credentials.
+
+`wellreporter-sandbox.mjs` is a loopback-only synthetic destination.
+It accepts only `production_report.submit` for preconfigured immutable report
+versions and verifies operator, period, lease linkage, signed authorization,
+and idempotency. Report fixture content is hashed and pinned in SQLite, so
+a restart cannot silently redefine an existing version. A separate read credential can verify a persisted submission
+by execution ID after restart. Repeated calls cannot create a second filing
+for the same tenant/report/version; a different execution ID for an already
+submitted version receives a conflict, not false success. Report correction
+and replacement policies are intentionally not modeled. No real operator
+credentials, WellReporter production API or regulator endpoints are used.
+Run `node --test gateway/*.test.mjs` (Node 24) to exercise both the runtime
+and synthetic destination contract. This is a reference adapter, not a
+certified production integration or real filing client.

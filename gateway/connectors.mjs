@@ -12,12 +12,12 @@ export function loadConnectors(path, { test = false, env = process.env } = {}) {
   if (!Array.isArray(items)) throw new Error("Connector manifest must be an array");
   const connectors = new Map();
   for (const item of items) {
-    const { id, tenantId, action, resourceType, dimensions, parameters = {}, regulatoryApprovers = [], submitUrl, verifyUrl, credentialEnv, verifyCredentialEnv } = item;
-    if (![id,tenantId,action,resourceType,credentialEnv,verifyCredentialEnv].every(v => typeof v === "string" && v.length > 0) || !dimensions || !Array.isArray(regulatoryApprovers)) throw new Error("Invalid connector manifest entry");
+    const { id, tenantId, action, resourceType, dimensions, parameters = {}, regulatoryApprovers = [], requiresSignedInvocation = false, submitUrl, verifyUrl, credentialEnv, verifyCredentialEnv } = item;
+    if (![id,tenantId,action,resourceType,credentialEnv,verifyCredentialEnv].every(v => typeof v === "string" && v.length > 0) || !dimensions || !Array.isArray(regulatoryApprovers) || typeof requiresSignedInvocation !== "boolean") throw new Error("Invalid connector manifest entry");
     if (!parameters || typeof parameters !== "object" || Array.isArray(parameters) || Object.values(parameters).some(rule=>!rule || !["string","number","integer","boolean"].includes(rule.type))) throw new Error("Connector parameter rules must declare primitive types");
     const key = tenantId + ":" + id;
     if (connectors.has(key)) throw new Error("Duplicate connector");
-    const publicConfig = { id,tenantId,action,resourceType,dimensions,parameters,regulatoryApprovers,submitUrl:endpoint(submitUrl,test),verifyUrl:endpoint(verifyUrl,test) };
+    const publicConfig = { id,tenantId,action,resourceType,dimensions,parameters,regulatoryApprovers,requiresSignedInvocation,submitUrl:endpoint(submitUrl,test),verifyUrl:endpoint(verifyUrl,test) };
     if (publicConfig.submitUrl === publicConfig.verifyUrl) throw new Error("Verification must be a separate endpoint");
     if (!env[credentialEnv] || !env[verifyCredentialEnv]) throw new Error("Missing connector credential");
     // Separate read credential; a destination should grant it no write authority.
