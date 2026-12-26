@@ -20,7 +20,7 @@ const id = v => str(v,"identifier");
 const safe = (obj,allowed) => { if (!record(obj) || Object.keys(obj).some(k => !allowed.includes(k))) throw E.unprocessable("Unexpected or invalid request fields"); };
 const exact = (a,b) => canonical(a) === canonical(b);
 
-export function createGateway({ db, transaction, env, signer, connectors, catalogPath, proof = proofSubject }) {
+export function createGateway({ db, transaction, env, signer, connectors, catalogPath, proof = proofSubject, commercial }) {
   const get = (sql,...args) => db.prepare(sql).bind(...args).first();
   const all = async (sql,...args) => (await db.prepare(sql).bind(...args).all()).results;
   const run = async (sql,...args) => (await db.prepare(sql).bind(...args).run()).meta;
@@ -255,7 +255,7 @@ export function createGateway({ db, transaction, env, signer, connectors, catalo
     else owned(p,row);
     if (action==="grant" && request.method==="POST") {
       if(!["approved","ready"].includes(row.status) || !row.receipt_id) throw E.conflict("Execution is not approved and durably recorded");
-      const a=await recheck(p,row); await requireApprovals(row,a);
+      const a=await recheck(p,row); await requireApprovals(row,a); await commercial?.check(p.tenantId);
       const claims={grantId:uuid(),executionId:row.id,tenantId:p.tenantId,actorId:p.identityId,keyId:p.keyId,delegationId:row.delegation_id,requestHash:row.request_hash,policyHash:row.policy_hash,expiresAt:Date.now()+60_000};
       const grant={claims,signature:await signer.sign(DOMAIN,claims),signer:signer.id};
       await appendAudit(db,p.tenantId,{eventType:"runtime.grant_intent",actor:p.actor,resource:{type:"execution",id:row.id},details:{grantId:claims.grantId,requestHash:row.request_hash,policyHash:row.policy_hash}});
@@ -267,11 +267,11 @@ export function createGateway({ db, transaction, env, signer, connectors, catalo
       const b=await readJson(request); safe(b,["grant"]);
       if(row.status!=="ready" || !row.grant_json || !exact(b.grant,JSON.parse(row.grant_json)) || row.grant_exp<=Date.now() || !ServiceSigner.verify(DOMAIN,b.grant.claims,signer.pub(),b.grant.signature)) throw E.conflict("Missing, expired, invalid or consumed execution grant");
       const a=await recheck(p,row); await requireApprovals(row,a);
-      await tx(async()=>{row=await find(p,row.id);if(row.status!=="ready"||row.grant_id!==b.grant.claims.grantId||row.grant_exp<=Date.now())throw E.conflict("Grant is consumed or expired");await requireApprovals(row,a);const consumed=await run("UPDATE runtime_executions SET status='dispatching',grant_json=NULL,updated_at=? WHERE id=? AND tenant_id=? AND status='ready' AND grant_id=? AND grant_exp>?",nowIso(),row.id,p.tenantId,b.grant.claims.grantId,Date.now());if(consumed.changes!==1)throw E.conflict("Grant is consumed or expired");});
+      await tx(async()=>{row=await find(p,row.id);if(row.status!=="ready"||row.grant_id!==b.grant.claims.grantId||row.grant_exp<=Date.now())throw E.conflict("Grant is consumed or expired");await requireApprovals(row,a);const consumed=await run("UPDATE runtime_executions SET status='dispatching',grant_json=NULL,updated_at=? WHERE id=? AND tenant_id=? AND status='ready' AND grant_id=? AND grant_exp>?",nowIso(),row.id,p.tenantId,b.grant.claims.grantId,Date.now());if(consumed.changes!==1)throw E.conflict("Grant is consumed or expired");await commercial?.admit(p.tenantId,row.id);});
       // Durable admission evidence must exist before the destination sees a call.
       const dispatchReceipt=await evidence(p,await find(p,row.id),"dispatch_started",{grantId:b.grant.claims.grantId});
       let latest;
-      try { latest=await recheck(p,row); await requireApprovals(row,latest); if(row.grant_exp<=Date.now())throw E.conflict("Grant expired before connector invocation"); }
+      try { latest=await recheck(p,row); await requireApprovals(row,latest); if(row.grant_exp<=Date.now())throw E.conflict("Grant expired before connector invocation"); await commercial?.check(p.tenantId); }
       catch(error) { await run("UPDATE runtime_executions SET status='invalidated',updated_at=? WHERE id=? AND status='dispatching'",nowIso(),row.id); await evidence(p,await find(p,row.id),"invalidated"); throw error; }
       let ack=false;
       try {
@@ -281,6 +281,7 @@ export function createGateway({ db, transaction, env, signer, connectors, catalo
           latest=await recheck(p,row);await requireApprovals(row,latest);
           if(envelope.authorization.claims.expiresAt<=Date.now()||row.grant_exp<=Date.now())throw E.conflict("Authorization expired before destination invocation");
         }
+        await commercial?.check(p.tenantId);
         ack=await submit(latest.c,envelope);
       } catch { /* never retry a potentially applied operation */ }
       return json(await reconcile(p,row,latest.c,ack));
