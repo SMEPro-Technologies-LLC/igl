@@ -80,7 +80,7 @@ export class StoreTest extends DurableObject {
         ctx.storage.transactionSync(()=>{for(const sql of [platform,execution,billing])ctx.storage.sql.exec(sql);});
         await this.storage.put("schema-v1",true);
       }
-      // Only the single-tester profile may resume a verified empty order.
+      // Track the last attempt to reject repeated submissions for the same buyer profile.
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS commercial_store_recovery (tenant_id TEXT PRIMARY KEY,created_at INTEGER NOT NULL)");
       this.signer=await loadSigner({SIGNER_ID:"igl-acceptance"},this.db);
     });
