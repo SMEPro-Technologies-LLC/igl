@@ -69,6 +69,17 @@ function payment(data){
   };
 }
 function render(d){
+  // Only a verified active term returns a Studio checkout to the same tab.
+  if(live&&d.active&&choice==="developer"){
+    try{
+      const started=Number(sessionStorage.getItem("studio.start"));
+      if(started>0&&Math.abs(Date.now()-started)<3600000){
+        sessionStorage.removeItem("studio.start");
+        location.replace("/studio#return");
+        return;
+      }
+    }catch{}
+  }
   if(live){
     el("billing-name").hidden=true;
     el("rotate").hidden=!d.active;

@@ -12,6 +12,10 @@
 /brand/*
   Cache-Control: public, max-age=86400
 
+/studio*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Cache-Control: no-store
+
 /favicon.svg
   Cache-Control: public, max-age=86400
 
