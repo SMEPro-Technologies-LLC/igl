@@ -70,8 +70,43 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Build public pricing without sandbox checkout
+        run: |
+          node --test gateway/store-public.test.mjs
+          node --input-type=module <<'EOF'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {onRequestGet} from './platform/site/functions/store.js';
+          const path = 'platform/site/store.html';
+          const request = new Request('https://id-me.ai/store');
+          const res = await onRequestGet({request, next: async () => new Response(readFileSync(path))});
+          const html = await res.text();
+          if (!res.ok || !html.includes('Request Developer') || !html.includes('Request Business') ||
+              /Test payments|Sandbox preview|\/api\/store|\/store\.js|id="payment-form"/.test(html)) {
+            throw Error('Unexpected public storefront');
+          }
+          writeFileSync(path, html);
+          EOF
+          # Exclude acceptance-only routes and scripts from the public artifact.
+          rm platform/site/store.js platform/site/functions/api/store.js
       - name: Deploy
-        run: npx --yes wrangler@4.151.0 pages deploy platform/site --project-name id-me-ai --branch main --commit-dirty=true
+        working-directory: platform/site
+        run: npx --yes wrangler@4.151.0 pages deploy . --project-name id-me-ai --branch main --commit-dirty=true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Verify pricing and the read-only contact route check
+        run: |
+          for attempt in {1..12}; do
+            if curl -fsSL --max-time 10 "https://id-me.ai/store?release=$GITHUB_SHA" -o /tmp/store.html &&
+               grep -q 'Request Developer' /tmp/store.html &&
+               grep -q 'Request Business' /tmp/store.html &&
+               ! grep -Eq 'Test payments|Sandbox preview|/api/store|/store\.js' /tmp/store.html &&
+               [ "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://id-me.ai/api/contact)" = 405 ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Public pricing or contact function did not pass the smoke check"
+          exit 1
+
