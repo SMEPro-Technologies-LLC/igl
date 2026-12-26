@@ -218,9 +218,9 @@ export async function runAgent(env, appId, trigger = "manual", { integrations } 
   return { ok: true, run: runId, status, seo: { score: audit.score, findings: audit.findings }, drafted: drafted.posts?.length || 0, leads: sourced.leads?.length || 0, detail };
 }
 
-/* The scheduled sweep: one application per hour, in registry order, so every application runs about twice a day. */
-export async function scheduledRun(env, apps) {
-  const hour = new Date().getUTCHours(); const app = apps[hour % apps.length];
+/* The scheduled sweep: one application per hour, in registry order, using the intended UTC slot even if delivery is delayed. */
+export async function scheduledRun(env, apps, slot = Date.now()) {
+  const hour = new Date(slot).getUTCHours(); const app = apps[hour % apps.length];
   return runAgent(env, app.id, "schedule");
 }
 

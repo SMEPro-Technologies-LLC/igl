@@ -5,6 +5,7 @@
    API databases (production and sandbox), service health, public mentions,
    npm downloads. Writes: inquiry status and notes only. */
 
+import { HourlyClock } from "./hourly.js";
 import { requireAccess, builtinConfigured, checkLogin, lockedOut, issueSession, sessionCookie, clearSessionCookie } from "./access.js";
 import { siteTraffic, github, intake, platform, health, mentions, npm } from "./sources.js";
 import { PAGE, LOGIN, SIGNOUT } from "./page.js";
@@ -15,14 +16,23 @@ import { runAgent, scheduledRun, marketingFor, decideContent, updateLead } from 
 const json = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json", "cache-control": "no-store", ...h } });
 const secure = { "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer", "strict-transport-security": "max-age=31536000; includeSubDomains", "content-security-policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'" };
 
-/* The marketing agents' schedule: one application an hour ([triggers] in wrangler.toml). */
-async function scheduled(event, env, ctx) { ctx.waitUntil(scheduledRun(env, APPS).catch((e) => console.error("agent schedule", e?.stack || e))); }
+// One durable clock per deployment, independent of the account cron quota.
+export class OpsClock extends HourlyClock {
+  constructor(ctx, env) {
+    super(ctx, slot => scheduledRun(env, APPS, slot));
+  }
+}
 
 export default {
-  scheduled,
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === "/healthz") return json({ ok: true, service: "igl-ops" });
+    if (url.pathname === "/healthz") {
+      if (!env.OPS_CLOCK) return json({ ok: false, service: "igl-ops", schedule: "unbound" }, 503);
+      const clock = env.OPS_CLOCK.get(env.OPS_CLOCK.idFromName("marketing-hourly-v1"));
+      // Only a status request. Clients cannot select an app, run time or action.
+      const status = await clock.fetch("https://clock.internal/status");
+      return json({ ok: status.ok, service: "igl-ops", schedule: await status.json() }, status.status);
+    }
     // Applications post their own login, logout and usage events here, with a per-application key. No session needed.
     const ing = url.pathname.match(/^\/ingest\/([a-z0-9-]+)$/);
     if (ing && request.method === "POST") { const r = await ingest(env, request, ing[1]); return json(r, r.status || 200, { "x-content-type-options": "nosniff" }); }
