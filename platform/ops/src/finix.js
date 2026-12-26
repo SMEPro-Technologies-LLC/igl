@@ -87,3 +87,17 @@ export function nextBillingOf(s) {
   if (d.year && d.month && d.day) return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
   return null;
 }
+
+// Use the existing Finix transport and version for hosted checkout. Keep these
+// paths relative and never follow redirects with the merchant's credentials.
+export const createPaymentLink = (env, body) => api(env, "/payment_links", {
+  method: "POST", redirect: "error", body: JSON.stringify(body)
+});
+export const getPaymentLink = (env, id) =>
+  api(env, "/payment_links/" + encodeURIComponent(id), { redirect: "error" });
+export const getPaymentAttempts = (env, id) =>
+  api(env, "/transfer_attempts?entity_id=" + encodeURIComponent(id) + "&limit=100", { redirect: "error" });
+export const getTransfer = (env, id) =>
+  api(env, "/transfers/" + encodeURIComponent(id), { redirect: "error" });
+export const getTransferReversals = (env, id) =>
+  api(env, "/transfers/" + encodeURIComponent(id) + "/reversals", { redirect: "error" });
