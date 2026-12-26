@@ -99,8 +99,8 @@ jobs:
         run: |
           for attempt in {1..12}; do
             if curl -fsSL --max-time 10 "https://id-me.ai/store?release=$GITHUB_SHA" -o /tmp/store.html &&
-               grep -q 'Request Developer' /tmp/store.html &&
-               grep -q 'Request Business' /tmp/store.html &&
+               grep -Eq '(Request|Choose) Developer' /tmp/store.html &&
+               grep -Eq '(Request|Choose) Business' /tmp/store.html &&
                ! grep -Eq 'Test payments|Sandbox preview|/api/store|/store\.js' /tmp/store.html &&
                [ "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://id-me.ai/api/contact)" = 405 ]; then
               exit 0

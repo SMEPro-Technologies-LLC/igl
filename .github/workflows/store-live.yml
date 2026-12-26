@@ -1,0 +1,47 @@
+name: Deploy ID-ME.AI subscriptions
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/store-live.yml
+      - deploy/standalone/store-live.*
+      - deploy/standalone/store-pages.mjs
+      - deploy/standalone/store-shared.mjs
+      - gateway/storefront.mjs
+      - gateway/commercial.mjs
+      - platform/site/store.html
+      - platform/site/store.js
+permissions:
+  contents: read
+concurrency:
+  group: store-live
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.repository == 'SMEPro-Technologies-LLC/igl' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node --test gateway/store*.test.mjs
+      - run: cp platform/site/store.js deploy/standalone/store-client.txt
+      - name: Deploy scoped subscription service
+        run: npx --yes wrangler@4.151.0 deploy --config deploy/standalone/store-live.toml --name igl-store-live --keep-vars
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Check public routes without creating a customer
+        run: |
+          for i in {1..10}; do
+            if curl -fsS https://id-me.ai/store/ready | grep -q '"checkout"' &&
+               curl -fsS https://id-me.ai/store/terms | grep -q 'Subscription terms' &&
+               curl -fsS https://id-me.ai/store/privacy | grep -q 'Privacy notice'; then exit 0; fi
+            sleep 6
+          done
+          exit 1
