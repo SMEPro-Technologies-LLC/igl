@@ -80,8 +80,19 @@ export class StoreTest extends DurableObject {
         ctx.storage.transactionSync(()=>{for(const sql of [platform,execution,billing])ctx.storage.sql.exec(sql);});
         await this.storage.put("schema-v1",true);
       }
-      // Track the last attempt to reject repeated submissions for the same buyer profile.
+      // This isolated workspace has one reviewed, explicitly rejected request.
+      // Migrate only reservations from before the authorization permission change.
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS commercial_store_recovery (tenant_id TEXT PRIMARY KEY,created_at INTEGER NOT NULL)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS commercial_store_attempt (tenant_id TEXT PRIMARY KEY,revision TEXT NOT NULL,denied INTEGER NOT NULL)");
+      if(!await this.storage.get("attempt-v1")){
+        ctx.storage.sql.exec(`INSERT OR IGNORE INTO commercial_store_attempt
+          SELECT r.tenant_id,'initial',1 FROM commercial_store_recovery r
+          JOIN commercial_store s ON s.tenant_id=r.tenant_id
+          JOIN commercial_accounts a ON a.tenant_id=s.tenant_id
+          WHERE a.customer_ref='store:single-test' AND s.state='review'
+            AND s.subscription_id IS NULL AND r.created_at>s.consent_at`);
+        await this.storage.put("attempt-v1",true);
+      }
       this.signer=await loadSigner({SIGNER_ID:"igl-acceptance"},this.db);
     });
   }
@@ -174,7 +185,7 @@ export class StoreTest extends DurableObject {
     const hook=webhook?await this.configuredHook():await this.hook();
     if(!hook)return unavailable();
     const env={IGL_ENV:"sandbox",FINIX_ENV:"sandbox",IGL_FINIX_CHECKOUT:"sandbox",IGL_COMMERCIAL_MODE:"managed",IGL_STOREFRONT:"sandbox",
-      IGL_STORE_TEST_MODE:"one-cycle",IGL_STORE_TEST_EMAIL:e.IGL_STORE_TEST_EMAIL,FINIX_TERMS_URL:origin+"/terms",
+      IGL_STORE_TEST_MODE:"one-cycle",IGL_STORE_KEY_REVISION:"payment-authorizations",IGL_STORE_TEST_EMAIL:e.IGL_STORE_TEST_EMAIL,FINIX_TERMS_URL:origin+"/terms",
       FINIX_APPLICATION_ID:e.FINIX_APPLICATION_ID,FINIX_MERCHANT_ID:e.FINIX_MERCHANT_ID,FINIX_USERNAME:e.FINIX_USERNAME,FINIX_PASSWORD:e.FINIX_PASSWORD,
       FINIX_WEBHOOK_SIGNING_KEY:hook.key,DB:this.db,RUNTIME_STANDALONE:true,RUNTIME_SIGNER:this.signer,RUNTIME_LOCAL_ISSUER:origin};
     const runtime=createCommercial({env,db:this.db,signer:this.signer,transaction:fn=>this.storage.transaction(()=>fn()),
