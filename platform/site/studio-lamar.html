@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lamar University course map · IGL Studio</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/studio-lamar.css">
+<script type="module" src="/studio-lamar.js"></script>
+</head>
+<body>
+<header><nav><a href="/" aria-label="IGL home"><img src="/brand/IGL-horizontal-primary.svg" alt="IGL"></a>
+<strong><a href="/studio">Studio</a></strong><a class="account" href="/studio">← WellReporter</a></nav></header>
+<main>
+<div class="flex introbar"><div><div class="label">Course map &nbsp; / &nbsp; Fall 2026</div>
+<h1>Lamar University</h1><p id="stats">Loading public listings…</p></div>
+<div class="flex"><button id="gaps">Review schedule gaps →</button><button id="sources" class="light">Sources &amp; coverage ↗</button></div></div>
+<noscript>Enable JavaScript to search the map.</noscript>
+<div id="workspace" hidden>
+<div class="tools">
+<div class="search"><input type="search" id="q" aria-label="Search the map" placeholder="Course, name, section, ID or CRN"></div>
+<select id="college" aria-label="College or unit"></select>
+<select id="dept" aria-label="Department"></select>
+<select id="check" aria-label="Filter by review reason"></select>
+<button id="reset" class="light">Reset</button>
+</div>
+<div class="flex summary"><span id="result" role="status"></span><button class="link" id="csv">Export results ↓</button></div>
+<div id="empty" hidden>No matching records. Try a shorter name or reset the filters.</div>
+<div class="panes" id="panes">
+<div class="panel rail"><div class="flex pad"><h2>Courses</h2><span id="pages"></span></div>
+<div id="courses"></div>
+<div class="flex pager"><button class="light" id="prev">← Previous</button><button class="light" id="next">Next →</button></div></div>
+<div class="panel graph" id="graph" tabindex="-1">
+<div class="flex pad"><h2>Relationships</h2><span id="scope"></span></div>
+<div id="tree"></div>
+<div class="key">Select a section for evidence. Select a name to see related listings.</div>
+</div>
+<div class="panel" id="record" tabindex="-1"></div>
+</div></div>
+<footer>Independent public snapshot · December 26, 2026 · No university sign-in or live sync</footer>
+</main>
+<dialog id="about" aria-labelledby="about-title">
+<div class="flex"><h2 id="about-title">Sources &amp; coverage</h2><button id="close" class="light">Close</button></div>
+<h3>Public syllabi</h3>
+<p><a href="https://lamar.campusconcourse.com/search?search_performed=1&amp;session=Fall&amp;year=2026&amp;timeframe=past&amp;template=non" target="_blank" rel="noopener">Concourse search ↗</a> · Fall 2026, past, non-templates. The index counts each syllabus ID once. Department and college labels come from the Fall syllabus report and public syllabus headers. Instructor links group exact display names. People can share a name.</p>
+<h3>Public class schedule</h3>
+<p>Only Art 1301 and Accounting 2301 were checked. From the <a href="https://www.lamar.edu/students/registrar/registration/course-schedules.html" target="_blank" rel="noopener">Registrar ↗</a>, open <a href="https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search" target="_blank" rel="noopener">Banner Browse Classes ↗</a>. Choose Fall 2026 and enter the subject and course number. Leave the title blank. A CRN is a course registration number.</p>
+<div id="coverage"></div>
+<h3>What a flag means</h3>
+<p>Flags identify records to review. Syllabi and schedule entries can have different purposes. A missing match does not establish cancellation or an error. A blank instructor in search can still have a name in the syllabus. No student data, enrollment counts or private Banner access are used.</p>
+</dialog>
+</body></html>
