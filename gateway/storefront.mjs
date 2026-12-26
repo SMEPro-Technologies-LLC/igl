@@ -20,7 +20,7 @@ const inline=fn=>fn(); // invoice, term and event share one outer transaction
 function transfers(page,path,buyer){
   if(!page||page.page?.next_cursor||page._links?.next?.href)throw mismatch();
   if(Array.isArray(page._embedded?.transfers))return page._embedded.transfers;
-  if("_embedded" in page||!page.page?.limit||page.page.next_cursor!==null||!page._links?.self?.href)throw mismatch();
+  if ("_embedded" in page || !page.page?.limit || page.page.next_cursor !== null || !page._links?.self?.href)throw mismatch();
   const url=new URL(page._links.self.href);
   if(url.origin!=="https://finix.sandbox-payments-api.com"||url.pathname!==path||
      (buyer&&(url.searchParams.get("buyer_identity_id")!==buyer||[...url.searchParams].length!==1)))throw mismatch();
@@ -141,7 +141,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     }catch(error){
       await run("UPDATE commercial_store SET state='review' WHERE tenant_id=? AND state='creating'",tenant);
       // Only expose a status code. Provider bodies may contain buyer data.
-      if(edgeTest&&error instanceof FinixError){
+      if (edgeTest && error instanceof FinixError){
         const denied=error.status===403||error.status===401||
           (error.status===422&&/access is denied/i.test(error.message));
         if(denied)await run("UPDATE commercial_store_attempt SET denied=1 WHERE tenant_id=?",tenant);
