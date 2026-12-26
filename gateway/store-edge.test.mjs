@@ -84,8 +84,10 @@ const login=await req("/callback?code=fixture&state="+loginState,{headers:{cooki
 const headers={origin,"content-type":"application/json",cookie:login.headers.get("set-cookie")};
 const call=async (action,fields={},code)=>await (await req("/api/store",{headers,body:JSON.stringify({action,...fields}),method:"POST"},code)).json();
 assert.equal((await call("status")).state,"new");
+await req("/evidence",{},401);
 const first=await call("signup",{planId:"developer",organization:"Acceptance fixture"});
 await call("workspace",{},403);
+await req("/evidence",{headers},404);
 const order={token:"TKfixture",amountMinor:9900,consent:true,testCycles:1,planId:"developer",termsUrl:first.termsUrl};
 // Simulate an unresolved order without creating a second test buyer.
 const resume={...order};delete resume.token;delete resume.planId;
@@ -117,6 +119,12 @@ await req("/v1/store/finix",{method:"POST",body:raw},401);
 for(let i=0;i<2;i++)await req("/v1/store/finix",{method:"POST",body:raw,headers:{"finix-signature":"timestamp="+ts+", sig="+sig}});
 assert.equal((await call("status")).active,true);
 assert.ok((await call("workspace")).receiptId);
+const evidence=await req("/evidence",{headers});
+assert.match(evidence.headers.get("cache-control"),/no-store/);
+const record=await evidence.json();
+assert.equal(record.transfer_id,"TRfixture");assert.equal(record.subscription_id,"subscription_fixture");
+assert.equal(record.amount_minor,9900);assert.equal(record.status,"paid");assert.equal(record.term,"active");
+assert.ok(!record.buyer&&!record.instrument&&!record.key);
 assert.equal(db.prepare("SELECT count(*) n FROM commercial_store_cycles").get().n,1);
 // A verified endpoint must work after logout, even when GET redacts the signing key.
 kv.delete("session");
