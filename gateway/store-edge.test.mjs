@@ -62,6 +62,11 @@ async function req(path,opts={},code=200){const res=await worker.fetch(new Reque
 await req("/api/store",{method:"POST",headers:{origin,"content-type":"application/json"},body:"{}"},401);
 await req("/api/store",{method:"POST",headers:{origin:"https://other.invalid","content-type":"application/json"},body:"{}"},403);
 await req("/callback?code=fixture&state=invalid",{},401);
+for(const body of ["","{}"]){
+  const probe=await req("/v1/store/finix",{method:"POST",body});
+  assert.deepEqual(await probe.json(),{reachable:true});
+}
+await req("/v1/store/finix",{method:"POST",body:'{"entity":"transfer"}'},503);
 assert.equal(hookCount,0);
 const sign=await req("/api/store?plan=developer",{},303);
 const loginState=new URL(sign.headers.get("location")).searchParams.get("state");
