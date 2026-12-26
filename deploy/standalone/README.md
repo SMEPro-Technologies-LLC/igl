@@ -5,6 +5,12 @@ driver; the shared PostgreSQL deployment uses the pinned pg driver. It mounts th
 protected execution gateway in a customer-controlled process. It does not
 replace the IGL language, provisioning service, hosted Cloudflare API, or IOS+.
 
+## Commercial distribution
+
+For subscription, billing, tenant provisioning and customer-hosted licensing,
+see [Commercial Runtime](COMMERCIAL.md). Existing deployments are unchanged until
+commercial mode is explicitly enabled.
+
 ## Local sandbox (no cloud dependency)
 
 From repository root:

@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 const {Pool,types}=pg;
-const VERSION=1;
+const VERSION=2;
 const integer=value=>{const parsed=Number(value);if(!Number.isSafeInteger(parsed))throw new Error("Database integer outside supported range");return parsed;};
 const pgTypes={getTypeParser:(oid,format)=>oid===20&&format!=="binary"?integer:types.getTypeParser(oid,format)};
 
@@ -19,8 +19,8 @@ export function postgresSql(sql){
   let count=0;
   return query.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?(\d+)?/g,(match,n)=>match[0]!=="?"?match:"$"+(n??++count));
 }
-function schemaText(){
-  const sources=["../../platform/api/schema.sql","../../gateway/schema.sql"].map(p=>readFileSync(new URL(p,import.meta.url),"utf8"));
+function schemaText(paths=["../../platform/api/schema.sql","../../gateway/schema.sql","../../gateway/commercial.sql"]){
+  const sources=paths.map(p=>readFileSync(new URL(p,import.meta.url),"utf8"));
   const immutable=new Set();
   const sql=sources.join("\n").replace(/\bINTEGER\b/g,"BIGINT").replace(/\bREAL\b/g,"DOUBLE PRECISION")
     .replace(/CREATE TRIGGER IF NOT EXISTS (\w+) BEFORE (UPDATE|DELETE) ON (\w+)\s+BEGIN SELECT RAISE\(ABORT,\s*'([^']*)'\); END;/g,(_,name,event,table,message)=>{
@@ -101,6 +101,7 @@ export async function openPostgres(config,{test=false}={}){
         await query("CREATE TABLE IF NOT EXISTS runtime_storage_schema (version BIGINT PRIMARY KEY)");
         const installed=await query("SELECT max(version) AS version FROM runtime_storage_schema");
         if(installed.rows[0].version===null){await query(schemaText());await query("INSERT INTO runtime_storage_schema VALUES (?)",[VERSION]);}
+        else if(installed.rows[0].version===1){await query(schemaText(["../../gateway/commercial.sql"]));await query("INSERT INTO runtime_storage_schema VALUES (?)",[VERSION]);}
         else if(installed.rows[0].version!==VERSION)throw new Error("Unsupported runtime PostgreSQL schema version");
       });
     }

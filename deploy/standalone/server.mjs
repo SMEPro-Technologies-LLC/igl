@@ -14,6 +14,7 @@ import { loadVaultSigner } from "./vault-signer.mjs";
 import { loadOidc } from "../../gateway/oidc.mjs";
 import { acquireWriter, registerSigner, trustKeys, readiness } from "./operations.mjs";
 import { proofSubject } from "../../govgate/server.js";
+import { createCommercial } from "../../gateway/commercial.mjs";
 import { createRuntimeMcp } from "../../gateway/mcp.mjs";
 
 export async function startRuntime({ env: config = process.env, dbPath = config.IGL_DATABASE || "./data/igl.sqlite", port = Number(config.PORT || 8801), host = config.HOST || "127.0.0.1", test = false, proof } = {}) {
@@ -53,7 +54,8 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
     if(config.IGL_ENV==="production"&&[...connectors.values()].some(c=>!c.requiresSignedInvocation))throw new Error("Production connectors must enforce destination-side signed invocation");
   }
   await store.requestLock("runtime-signers",()=>registerSigner(db,store.transaction,signer,{rotate:config.IGL_ALLOW_SIGNER_ROTATION==="1"}));
-  const gateway=createGateway({db,transaction:store.transaction,env,signer,connectors,catalogPath:config.IGL_CATALOG_FILE,proof:proof??(who=>proofSubject(who,proofConfig))});
+  const commercial=createCommercial({db,transaction:store.transaction,env,signer});
+  const gateway=createGateway({commercial,db,transaction:store.transaction,env,signer,connectors,catalogPath:config.IGL_CATALOG_FILE,proof:proof??(who=>proofSubject(who,proofConfig))});
   const expireContext=()=>store.requestLock("runtime-cleanup",()=>db.prepare("DELETE FROM runtime_context_refs WHERE expires_at<=?").bind(Date.now()).run());
   await expireContext();
   const runtimeMcp=createRuntimeMcp(gateway,{requireOidc:env.RUNTIME_REQUIRE_OIDC});
@@ -82,8 +84,8 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
       else if(request.method==="GET"&&url.pathname==="/v1/runtime/ready"){response=json({status:"ready"});}
       else if(request.method==="GET"&&url.pathname==="/v1/runtime/trust")response=json({keys:await trustKeys(db)});
       else if(request.method==="GET"&&url.pathname==="/v1/runtime/openapi.json")response=json(JSON.parse(readFileSync(new URL("../../gateway/openapi.json",import.meta.url),"utf8")));
-      else if(request.method==="GET"&&url.pathname==="/v1/runtime/capabilities")response=json({profile:"standalone",apiVersion:"1.0.0",features:["governed-execution","delegations","named-and-role-approvals","signed-grants","independent-verification","mcp","trusted-issuers","key-history",storage==="postgres"?"shared-postgresql":"exclusive-writer","permissioned-execution-context","tenant-admin","review-queue"],storage:storage==="postgres"?"shared-postgresql":"single-instance-sqlite",openapi:"/v1/runtime/openapi.json"});
-      else response=await gateway(request) || await worker.fetch(request,env,ctx);
+      else if(request.method==="GET"&&url.pathname==="/v1/runtime/capabilities")response=json({profile:"standalone",apiVersion:"1.0.0",features:["governed-execution","delegations","named-and-role-approvals","signed-grants","independent-verification","mcp","trusted-issuers","key-history",storage==="postgres"?"shared-postgresql":"exclusive-writer","permissioned-execution-context","tenant-admin","review-queue",...(commercial.mode!=="off"?["commercial-entitlements","commercial-invoicing","deployment-licensing"]:[])],commercialMode:commercial.mode,deploymentFingerprint:commercial.fingerprint,storage:storage==="postgres"?"shared-postgresql":"single-instance-sqlite",openapi:"/v1/runtime/openapi.json"});
+      else response=await commercial.handle(request) || await gateway(request) || await worker.fetch(request,env,ctx);
       } finally {while(pending.size)await Promise.allSettled([...pending]);}
       });
     } catch(error){ if(!(error instanceof ApiError)) console.error("Runtime request failed",requestId); response=problem(error instanceof ApiError?error:{status:storage==="postgres"&&(!error.code||error.code?.startsWith("08")||["ECONNREFUSED","ECONNRESET","57P01","57P02","57P03","57014","55P03"].includes(error.code))?503:500},requestId,req.url);}

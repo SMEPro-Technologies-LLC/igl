@@ -39,4 +39,6 @@ export IGL_TEST_POSTGRES_STANDBY_PORT="$(port "$standby")"
 export IGL_TEST_FAILOVER_SCRIPT="$tmp/promote.sh"
 # Stop/fence the original primary before promotion. Not an automatic HA controller.
 printf '#!/bin/bash\nset -euo pipefail\ndocker stop %q\ndocker exec -u postgres %q pg_ctl -D /var/lib/postgresql/data -w promote\n' "$primary" "$standby" > "$IGL_TEST_FAILOVER_SCRIPT"
+docker exec "$primary" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE igl_commercial_test"
+IGL_COMMERCIAL_TEST_POSTGRES_URL="postgresql://postgres@127.0.0.1:$(port "$primary")/igl_commercial_test" node --test gateway/commercial.test.mjs
 node --test gateway/runtime.test.mjs

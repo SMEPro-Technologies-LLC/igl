@@ -7,7 +7,7 @@ RUN npm ci --prefix deploy/standalone --omit=dev --ignore-scripts --no-audit --n
 COPY --chown=node:node platform/api/schema.sql platform/api/schema.sql
 COPY --chown=node:node platform/api/src platform/api/src
 COPY --chown=node:node govgate/server.js govgate/server.js
-COPY --chown=node:node gateway/*.mjs gateway/schema.sql gateway/openapi.json gateway/
+COPY --chown=node:node gateway/*.mjs gateway/schema.sql gateway/commercial.sql gateway/openapi.json gateway/
 COPY --chown=node:node deploy/standalone/*.mjs deploy/standalone/admin.html deploy/standalone/admin.css deploy/standalone/
 RUN mkdir -p /data && chown node:node /data && chmod 0700 /data
 USER node

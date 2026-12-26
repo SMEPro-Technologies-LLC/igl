@@ -7,6 +7,7 @@ export function openDatabase(path) {
   sqlite.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000");
   sqlite.exec(readFileSync(new URL("../../platform/api/schema.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../../gateway/schema.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../../gateway/commercial.sql", import.meta.url), "utf8"));
   const db = {
     prepare(sql) {
       const stmt = sqlite.prepare(sql);
@@ -23,7 +24,7 @@ export function openDatabase(path) {
       };
       return make();
     },
-    async batch(statements) { return transaction(sqlite, () => statements.map(s => s.executeSync())); }
+    async batch(statements) { const execute=()=>statements.map(s => s.executeSync()); return sqlite.isTransaction ? execute() : transaction(sqlite,execute); }
   };
   let tail=Promise.resolve();
   const requestLock=(_key,fn)=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};

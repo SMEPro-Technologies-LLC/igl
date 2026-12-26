@@ -1,0 +1,8 @@
+# Overlay for compose.yml. Only the license issuer public key is mounted.
+services:
+  igl:
+    environment:
+      IGL_COMMERCIAL_MODE: licensed
+      IGL_DEPLOYMENT_ID: ${IGL_DEPLOYMENT_ID:?set unique registered deployment id}
+      IGL_LICENSE_ISSUER_ID: ${IGL_LICENSE_ISSUER_ID:?set pinned commercial issuer id}
+      IGL_LICENSE_ISSUER_PUBLIC_KEY_FILE: /config/commercial-issuer-public.pem
