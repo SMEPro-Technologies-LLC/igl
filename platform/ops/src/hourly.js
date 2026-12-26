@@ -41,8 +41,12 @@ export class HourlyClock {
     const slot = due(Date.now());
     const claimed = await this.ctx.blockConcurrencyWhile(() => this.store.transaction(async tx => {
       const last = await tx.get("last");
+      if (last?.reset && Date.now() < last.reset) {
+        await tx.setAlarm(last.reset);
+        return false;
+      }
       await tx.setAlarm(Math.max(slot, last?.slot ?? slot) + HOUR);
-      if (last?.slot > slot || (last?.slot === slot && last.result !== "checking")) return false;
+      if (last?.slot > slot || (last?.slot === slot && last.result !== "checking" && !last.reset)) return false;
       await tx.put("last", { slot, result: "running" });
       return true;
     }));
@@ -59,7 +63,19 @@ export class HourlyClock {
       console.error("Hourly ops run failed", iso(slot), result);
     }
     await this.store.transaction(async tx => {
-      if ((await tx.get("last"))?.slot === slot) await tx.put("last", { slot, result, checked: true });
+      if ((await tx.get("last"))?.slot !== slot) return;
+      await tx.put("last", { slot, result, checked: true });
+      // The D1 Free quota replenishes at UTC midnight. Skip blocked hours,
+      // then process just the latest due slot and return to the :17 cadence.
+      // If this is already the midnight recovery, keep the normal next slot.
+      if (result === "database_quota") {
+        const day = 24 * HOUR;
+        const reset = (Math.floor(slot / day) + 1) * day;
+        if (Date.now() < reset) {
+          await tx.put("last", { slot, result, checked: true, reset: reset + 30000 });
+          await tx.setAlarm(reset + 30000);
+        }
+      }
     });
   }
 }
