@@ -54,7 +54,7 @@ export default {
         "content-type":(p==="/store.js"?"text/javascript":p==="/terms"?"text/plain":"text/html")+"; charset=utf-8",
         "cache-control":"no-store","referrer-policy":"no-referrer","x-frame-options":"DENY","x-content-type-options":"nosniff"}});
     }
-    if(!["/api/store","/callback","/v1/store/finix","/ready"].includes(p))return new Response(null,{status:404});
+    if(!["/api/store","/callback","/v1/store/finix","/ready","/evidence"].includes(p))return new Response(null,{status:404});
     if(request.method==="POST"&&p==="/api/store"&&(request.headers.get("origin")!==origin||
        request.headers.get("content-type")!=="application/json"))return new Response(null,{status:403});
     if(request.method==="POST"&&Number(request.headers.get("content-length"))>(p==="/api/store"?4096:1000000))
@@ -177,10 +177,28 @@ export class StoreTest extends DurableObject {
       finix:!!(e.FINIX_USERNAME&&e.FINIX_PASSWORD&&e.FINIX_APPLICATION_ID&&e.FINIX_MERCHANT_ID),webhook:!!await this.configuredHook(),
       webhookCheck:this.webhookCache?.reason||(this.webhookCache?.hook?"verified":"configuration")});
     if(request.method==="GET"&&["/api/store","/callback"].includes(p))return this.login(request,url);
-    if(request.method!=="POST"||!(webhook||p==="/api/store"))throw E.notFound();
+    const evidence=request.method==="GET"&&p==="/evidence";
+    if(!evidence&&(request.method!=="POST"||!(webhook||p==="/api/store")))throw E.notFound();
     const session=await this.storage.get("session");
     if(!webhook&&(!session||!e.GH_TEST_ID||session.sub!==e.GH_TEST_ID||session.exp<=Date.now()/1000||
       !safeEqual(session.hash,sha256(read(request,"sid")))))throw E.unauthorized();
+    if(evidence){
+      // Retrospective payment evidence, never a reconstructed delivery log.
+      // Only the signed transfer handler writes the store cycle. No provider calls.
+      const event=await this.db.prepare(`SELECT c.transfer_id,s.subscription_id,c.cycle,
+        e.occurred_at,i.id AS invoice_id,i.status,i.amount_minor,i.currency,t.status AS term
+        FROM commercial_store_cycles c JOIN commercial_store s ON s.tenant_id=c.tenant_id
+        JOIN commercial_accounts a ON a.tenant_id=s.tenant_id
+        JOIN commercial_invoices i ON i.tenant_id=c.tenant_id AND i.id=c.invoice_id
+        JOIN commercial_terms t ON t.tenant_id=c.tenant_id AND t.id=i.term_id
+        JOIN commercial_billing_events e ON e.tenant_id=c.tenant_id AND e.invoice_id=i.id
+        WHERE a.customer_ref='store:single-test' AND e.kind='paid' AND c.cycle=0
+        AND s.application=? AND s.merchant=? AND e.event_ref='finix:sandbox:'||c.transfer_id`)
+        .bind(e.FINIX_APPLICATION_ID,e.FINIX_MERCHANT_ID).first();
+      if(!event)throw E.notFound("No matched sandbox payment.");
+      return json({environment:"sandbox",source:"IGL billing ledger",...event,
+        recordedAt:new Date(event.occurred_at).toISOString()},200,{"cache-control":"private, no-store"});
+    }
     if(!e.FINIX_USERNAME||!e.FINIX_PASSWORD||!e.FINIX_APPLICATION_ID||!e.FINIX_MERCHANT_ID||!e.IGL_STORE_TEST_EMAIL)return unavailable();
     const hook=webhook?await this.configuredHook():await this.hook();
     if(!hook)return unavailable();
