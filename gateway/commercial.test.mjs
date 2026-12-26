@@ -141,7 +141,7 @@ test("Finix sandbox checkout binds a single invoice to a verified debit and reje
   await assert.rejects(launch({FINIX_ENV:"live"}),/isolated managed sandbox/);
   await assert.rejects(launch({FINIX_BASE_URL:"https://example.invalid"}),/isolated managed sandbox/);
   const localFetch=globalThis.fetch;
-  let link,created=0,attempt,transfer,reversals=[],lost=false;
+  let link,created=0,reversals=[],lost=false;
   const links=new Map();
   t.mock.method(globalThis,"fetch",async(url,init)=>{
     const u=new URL(url);
@@ -187,8 +187,8 @@ test("Finix sandbox checkout binds a single invoice to a verified debit and reje
   link.link_url="https://checkout.example.invalid/pay";
   assert.equal((await check(202)).status,"pending");
   link.state="COMPLETED";
-  attempt={state:"SUCCEEDED",entity_id:link.id,merchant_id:"MUtest",amount:9900,currency:"USD",transfer_id:"TRfixture"};
-  transfer={type:"DEBIT",state:"SUCCEEDED",merchant:"MUtest",application:"APtest",amount:9900,currency:"USD",id:"TRfixture"};
+  const attempt={state:"SUCCEEDED",entity_id:link.id,merchant_id:"MUtest",amount:9900,currency:"USD",transfer_id:"TRfixture"};
+  const transfer={type:"DEBIT",state:"SUCCEEDED",merchant:"MUtest",application:"APtest",amount:9900,currency:"USD",id:"TRfixture"};
   for(const [object,key,value] of [[link.tags,"invoice","other"],[attempt,"entity_id","different"],
     [transfer,"application","APanother"],[transfer,"merchant","MUelsewhere"],[transfer,"state","FAILED"],
     [transfer,"amount",1],[transfer,"currency","CAD"],[transfer,"type","REVERSAL"]]){
