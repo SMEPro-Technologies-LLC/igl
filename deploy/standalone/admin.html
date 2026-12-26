@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IGL Runtime — Operations</title><link rel="stylesheet" href="/runtime/admin.css"><script defer type="module" src="/runtime/admin-ui.mjs"></script></head>
+<body><header><div class="brand">IGL <span>Runtime</span></div><div class="mode">Customer-hosted operations</div></header>
+<main>
+  <h1>Governed execution</h1>
+  <form id="session"><label>Tenant ID<input id="tenant" required autocomplete="off"></label><label>Access token or API key<input id="token" type="password" required autocomplete="off"></label><button>Connect</button><button id="disconnect" type="button" class="secondary">Disconnect</button></form>
+  <p id="status" role="status">Connect with a tenant administrator or authorized reviewer. Credentials are kept in this page's memory only.</p>
+  <nav><button id="overview" type="button" class="secondary">Administration</button><button id="review" type="button" class="secondary">Approval queue</button><button id="commercial" type="button" class="secondary">Commercial &amp; licensing</button></nav>
+  <section id="content" aria-live="polite"></section>
+  <section id="manage" hidden>
+    <h2>Manage policy and delegation</h2>
+    <p>Changes use the existing authenticated platform and gateway APIs. Connector registration is deployment-controlled.</p>
+    <form id="mutation"><label>Operation<select id="kind"><option value="policy">Create versioned policy</option><option value="delegation">Create delegation</option><option value="agent">Register agent identity</option></select></label><label>Request JSON<textarea id="payload" rows="8" required spellcheck="false"></textarea></label><button>Submit for authorized creation</button></form>
+  </section>
+</main></body></html>

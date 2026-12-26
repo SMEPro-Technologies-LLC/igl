@@ -1,0 +1,31 @@
+# Build with allowlisted source files; no secret, database, token, backup,
+# connector manifest, env file or unrelated application enters the context.
+**
+!package.json
+!platform/
+!platform/api/
+!platform/api/schema.sql
+!platform/api/src/
+!platform/api/src/*.js
+!platform/api/src/lib/
+!platform/api/src/lib/*.js
+!govgate/
+!govgate/server.js
+!gateway/
+!gateway/*.mjs
+!gateway/schema.sql
+!gateway/commercial.sql
+!platform/ops/
+!platform/ops/src/
+!platform/ops/src/finix.js
+!platform/ops/src/access.js
+!platform/ops/src/billing.js
+!gateway/openapi.json
+!deploy/
+!deploy/standalone/
+!deploy/standalone/*.mjs
+!deploy/standalone/admin.html
+!deploy/standalone/admin.css
+
+!deploy/standalone/package.json
+!deploy/standalone/package-lock.json

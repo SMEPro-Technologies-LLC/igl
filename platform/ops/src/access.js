@@ -29,13 +29,13 @@ const b64url = (buf) => Buffer.from(buf).toString("base64url");
 /* ---------- Cloudflare Access ---------- */
 
 async function keysFor(teamDomain) {
-  if (certCache.keys && Date.now() - certCache.at < 10 * 60 * 1000) return certCache.keys;
+  if (certCache.team === teamDomain && certCache.keys && Date.now() - certCache.at < 10 * 60 * 1000) return certCache.keys;
   const r = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`);
   if (!r.ok) throw new Error(`Access certs ${r.status}`);
   const j = await r.json();
   const keys = new Map();
   for (const k of j.keys || []) keys.set(k.kid, await crypto.subtle.importKey("jwk", k, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
-  certCache.keys = keys; certCache.at = Date.now();
+  certCache.team = teamDomain; certCache.keys = keys; certCache.at = Date.now();
   return keys;
 }
 

@@ -1,0 +1,51 @@
+# Two independent runtime replicas, one managed/fenced PostgreSQL writer URL.
+# Run migrations separately using the owner credential before starting these.
+x-runtime: &runtime
+  image: ${IGL_RUNTIME_IMAGE:-igl-standalone:local}
+  build:
+    context: ../..
+    dockerfile: deploy/standalone/Dockerfile
+  environment:
+    IGL_ENV: production
+    IGL_STORAGE: postgres
+    IGL_BEHIND_TLS_PROXY: "1"
+    IGL_POSTGRES_URL_FILE: /run/secrets/postgres_url
+    IGL_POSTGRES_CA_FILE: /run/secrets/postgres_ca
+    IGL_POSTGRES_POOL_SIZE: ${IGL_POSTGRES_POOL_SIZE:-10}
+    BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+    SIGNING_KEY_FILE: /run/secrets/signing_key
+    IGL_CONNECTORS_FILE: /config/connectors.json
+    IGL_CATALOG_FILE: /config/catalog.json
+    IGL_OIDC_FILE: ${IGL_OIDC_FILE:-}
+    IGL_REQUIRE_OIDC: ${IGL_REQUIRE_OIDC:-0}
+    SIGNER_ID: ${SIGNER_ID:-igl-production}
+    PROOFING_PROVIDER: custom-http
+    PROOFING_URL: ${PROOFING_URL:-}
+    RATE_BURST: "120"
+    RATE_PER_SEC: "2"
+  env_file:
+    - ${IGL_CONNECTOR_SECRETS_FILE:-connector-secrets.env}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - ./config:/config:ro
+  secrets: [bootstrap_token, signing_key, postgres_url, postgres_ca]
+  restart: unless-stopped
+services:
+  igl-a:
+    <<: *runtime
+    ports: ["127.0.0.1:${IGL_A_HOST_PORT:-8801}:8801"]
+  igl-b:
+    <<: *runtime
+    ports: ["127.0.0.1:${IGL_B_HOST_PORT:-8802}:8801"]
+secrets:
+  bootstrap_token:
+    file: ${IGL_BOOTSTRAP_SECRET_FILE:-./secrets/bootstrap-token}
+  signing_key:
+    file: ${IGL_SIGNING_KEY_SECRET_FILE:-./secrets/signing-key.pem}
+  postgres_url:
+    file: ${IGL_POSTGRES_URL_SECRET_FILE:-./secrets/postgres-url}
+  postgres_ca:
+    file: ${IGL_POSTGRES_CA_SECRET_FILE:-./secrets/postgres-ca.pem}

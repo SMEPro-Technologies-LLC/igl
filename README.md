@@ -228,3 +228,7 @@ The logo, the symbol, the favicons and the social images live in [`docs/assets/b
 - IGL, the IGL logo and "Identity Governed Logic" are trademarks of SMEPro Technologies LLC. See [TRADEMARK.md](./TRADEMARK.md). The license covers the code, not the name.
 - Some of the governance mechanisms are the subject of pending patent applications. The patent grant in Apache 2.0 applies as written in the license.
 - Contributions need a DCO sign-off. See [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## Standalone enterprise runtime
+
+The [standalone distribution](deploy/standalone/README.md) runs the existing platform API on Node 24 with persistent SQLite, and adds the [protected execution gateway](gateway/README.md): tenant-bound delegation, named approvals, single-use signed execution grants and independent destination verification. It is a single-instance deployment profile intended for controlled customer evaluation; review the trust boundaries and operational limitations before production rollout.

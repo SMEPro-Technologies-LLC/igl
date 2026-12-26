@@ -8,6 +8,13 @@ All notable changes to IGL are documented here. Format follows
 
 ### Added
 
+- Independently deployable Node 24 runtime profile with deterministic governed
+  execution, identity-bound delegation and approval, one-use signed grants,
+  destination authorization, verification, and MCP orchestration tools.
+- Standalone trusted OAuth issuer bindings, Vault Transit Ed25519 signing,
+  public-key rotation history, permissioned verified execution references,
+  tenant administration and approval queue, backup/restore and exclusive-writer
+  protection. CI builds and starts the production-profile Compose deployment.
 - Standalone GovGate MCP connector (`govgate/`) with provider adapters for
   identity/delegation and human proofing, per-request regulator catalog
   resolution, scope and assurance enforcement, and a hash-chained audit log.

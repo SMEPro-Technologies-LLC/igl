@@ -1,0 +1,17 @@
+# Add to compose.postgres.yml for SMEPro-managed multi-replica operation.
+# Both share the already-configured persistent PostgreSQL writer and signer.
+x-commercial: &commercial
+  environment:
+    IGL_COMMERCIAL_MODE: managed
+    IGL_LICENSE_ISSUER_ID: ${IGL_LICENSE_ISSUER_ID:?set commercial issuer id}
+    IGL_LICENSE_SIGNING_KEY_FILE: /run/secrets/commercial_issuer_key
+  secrets:
+    - commercial_issuer_key
+services:
+  igl-a:
+    <<: *commercial
+  igl-b:
+    <<: *commercial
+secrets:
+  commercial_issuer_key:
+    file: ${IGL_LICENSE_ISSUER_KEY_FILE:-./secrets/commercial-issuer.pem}

@@ -22,25 +22,25 @@ export function newApiKey(env) { return keyPrefix(env) + randomToken(27); }
 function b64url(s) { return Buffer.from(s).toString("base64url"); }
 function b64urlJson(o) { return b64url(JSON.stringify(o)); }
 
-export function mintToken(signer, { tenantId, keyId, scopes, identityId = null, ttlSec = 3600 }) {
+export async function mintToken(signer, { tenantId, keyId, scopes, identityId = null, ttlSec = 3600, issuer = "https://auth.id-me.ai" }) {
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: "EdDSA", typ: "JWT", kid: signer.id };
-  const claims = { iss: "https://auth.id-me.ai", sub: keyId, tid: tenantId, scope: scopes.join(" "), iat: now, exp: now + ttlSec, jti: uuid(), ...(identityId ? { identity: identityId } : {}) };
+  const claims = { iss: issuer, aud: "igl-platform-api", sub: keyId, tid: tenantId, scope: scopes.join(" "), iat: now, exp: now + ttlSec, jti: uuid(), ...(identityId ? { identity: identityId } : {}) };
   const signingInput = b64urlJson(header) + "." + b64urlJson(claims);
-  const sig = signer.signRaw(Buffer.from(signingInput, "utf8")).toString("base64url");
+  const sig = (await signer.signRaw(Buffer.from(signingInput, "utf8"))).toString("base64url");
   return { token: signingInput + "." + sig, expiresIn: ttlSec, claims };
 }
 
-export function verifyToken(signer, token) {
+export function verifyToken(signer, token, issuer = "https://auth.id-me.ai") {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, c, s] = parts;
   let header, claims;
   try { header = JSON.parse(Buffer.from(h, "base64url").toString("utf8")); claims = JSON.parse(Buffer.from(c, "base64url").toString("utf8")); } catch { return null; }
-  if (header.alg !== "EdDSA") return null;
+  if (!header || !claims || header.alg !== "EdDSA" || header.kid !== signer.id || claims.iss !== issuer || claims.aud !== "igl-platform-api" || typeof claims.scope !== "string" || typeof claims.sub !== "string" || typeof claims.tid !== "string") return null;
   if (!signer.verifyRaw(Buffer.from(h + "." + c, "utf8"), Buffer.from(s, "base64url"))) return null;
   const now = Math.floor(Date.now() / 1000);
-  if (typeof claims.exp !== "number" || claims.exp < now) return null;
+  if (typeof claims.exp !== "number" || claims.exp <= now) return null;
   return claims;
 }
 
@@ -71,11 +71,12 @@ export async function authenticate({ request, env, db, signer, route, url }) {
     principal = { keyId: row.id, tenantId: row.tenant_id, scopes: JSON.parse(row.scopes), identityId: row.identity_id, jurisdiction: row.jurisdiction, via: "key", tenantSettings: JSON.parse(row.tenant_settings || "{}"), tenantJurisdiction: row.tenant_jurisdiction, actor: null };
     db.prepare("UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2").bind(nowIso(), row.id).run().catch(() => {});
   } else {
-    const claims = verifyToken(signer, cred.value);
+    const localClaims = verifyToken(signer, cred.value, env.RUNTIME_LOCAL_ISSUER);
+    const claims = localClaims || (env.RUNTIME_OIDC ? await env.RUNTIME_OIDC.verify(cred.value) : null);
     if (!claims) throw E.unauthorized("Invalid or expired access token.");
-    const key = await db.prepare("SELECT k.status, k.identity_id, k.jurisdiction, t.settings AS tenant_settings, t.jurisdiction AS tenant_jurisdiction FROM api_keys k JOIN tenants t ON t.id = k.tenant_id WHERE k.id = ?1").bind(claims.sub).first();
-    if (!key || key.status !== "active") throw E.unauthorized("The client behind this token is revoked.");
-    principal = { keyId: claims.sub, tenantId: claims.tid, scopes: claims.scope.split(" ").filter(Boolean), identityId: claims.identity || key.identity_id, jurisdiction: key.jurisdiction, via: "token", tenantSettings: JSON.parse(key.tenant_settings || "{}"), tenantJurisdiction: key.tenant_jurisdiction, actor: null };
+    const key = await db.prepare("SELECT k.status, k.identity_id, k.tenant_id, k.scopes, k.jurisdiction, t.environment, t.settings AS tenant_settings, t.jurisdiction AS tenant_jurisdiction FROM api_keys k JOIN tenants t ON t.id = k.tenant_id WHERE k.id = ?1").bind(claims.sub).first();
+    if (!key || key.status !== "active" || key.tenant_id !== claims.tid || (claims.identity && claims.identity !== key.identity_id) || key.environment !== (env.IGL_ENV || "production")) throw E.unauthorized("The token no longer matches the active client.");
+    principal = { keyId: claims.sub, tenantId: claims.tid, scopes: claims.scope.split(" ").filter(s => JSON.parse(key.scopes).includes(s)), identityId: key.identity_id, jurisdiction: key.jurisdiction, via: localClaims ? "token" : "oidc", expiresAt: claims.exp * 1000, externalKind: claims.externalKind, tenantSettings: JSON.parse(key.tenant_settings || "{}"), tenantJurisdiction: key.tenant_jurisdiction, actor: null };
   }
 
   // scope check
@@ -92,8 +93,13 @@ export async function authenticate({ request, env, db, signer, route, url }) {
     if (!t) throw E.notFound("No such tenant in this environment.");
     principal.tenantSettings = JSON.parse(t.settings || "{}"); principal.tenantJurisdiction = t.jurisdiction;
   }
+  const credentialTenant = principal.tenantId;
   principal.tenantId = tenantHeader;
   if (!principal.identityId) throw E.unauthorized("This key is not bound to an identity; reissue it.");
+  if (env.RUNTIME_STANDALONE) {
+    const row = await db.prepare("SELECT type FROM identities WHERE tenant_id=?1 AND id=?2 AND status='active'").bind(credentialTenant, principal.identityId).first();
+    if (!row || (principal.externalKind === "person" && row.type !== "person") || (principal.externalKind === "workload" && !["system","agent"].includes(row.type))) throw E.unauthorized("Inactive or mismatched identity.");
+  }
   principal.actor = { identityId: principal.identityId, organizationId: null, roleIds: [] };
   return principal;
 }

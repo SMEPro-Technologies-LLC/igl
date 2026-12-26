@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFile, readFile } from "node:fs/promises";
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
 
 const DIMENSIONS = [
   "data_classes",
@@ -187,11 +188,11 @@ async function verifyIdentityAndDelegation(token) {
   }
 }
 
-async function proofSubject(subjectId) {
+async function proofSubject(subjectId, config = process.env) {
   if (!nonEmptyString(subjectId)) {
     return { verified: false, code: "missing_subject", level: null };
   }
-  const provider = process.env.PROOFING_PROVIDER;
+  const provider = config.PROOFING_PROVIDER;
   if (!provider) {
     return { verified: false, code: "proofing_not_configured", level: null };
   }
@@ -199,8 +200,8 @@ async function proofSubject(subjectId) {
     let response;
     if (provider === "id-me.ai") {
       // TODO: Confirm id-me.ai's human-proofing endpoint, levels, and evidence semantics.
-      const endpoint = process.env.IDME_PROOFING_ENDPOINT;
-      const apiToken = process.env.IDME_API_TOKEN;
+      const endpoint = config.IDME_PROOFING_ENDPOINT;
+      const apiToken = config.IDME_API_TOKEN;
       if (!nonEmptyString(endpoint) || !nonEmptyString(apiToken)) {
         return { verified: false, code: "proofing_not_configured", level: null };
       }
@@ -211,8 +212,8 @@ async function proofSubject(subjectId) {
       );
     } else if (provider === "custom-http") {
       // TODO: Validate this normalized response shape against the selected provider's docs.
-      const endpoint = process.env.PROOFING_URL;
-      const proofingToken = process.env.PROOFING_TOKEN;
+      const endpoint = config.PROOFING_URL;
+      const proofingToken = config.PROOFING_TOKEN;
       if (!nonEmptyString(endpoint) || !nonEmptyString(proofingToken)) {
         return { verified: false, code: "proofing_not_configured", level: null };
       }
@@ -697,6 +698,9 @@ function sendToolResult(id, value, isError = false) {
   });
 }
 
+export { resolveRegimes, decisionFrom, proofSubject };
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", async (line) => {
   const request = (() => {
@@ -752,3 +756,4 @@ input.on("line", async (line) => {
     send({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Method not found" } });
   }
 });
+}

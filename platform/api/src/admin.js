@@ -22,7 +22,7 @@ import { ROUTES, CONTRACT_VERSION } from "./routes.generated.js";
 /* Every key acts as an identity. If none is bound, a system identity is
    created for the key so that every record it writes and every audit event
    it causes names a real identity in the graph. */
-async function issueKey(db, env, { tenantId, scopes, label, identityId = null, jurisdiction = null }) {
+export async function issueKey(db, env, { tenantId, scopes, label, identityId = null, jurisdiction = null }) {
   const secret = newApiKey(env);
   const id = "key_" + randomToken(12);
   if (!identityId) {
@@ -35,7 +35,7 @@ async function issueKey(db, env, { tenantId, scopes, label, identityId = null, j
   return { id, secret, scopes, tenantId, identityId };
 }
 
-async function createTenant(db, env, { name, jurisdiction = "US", settings = {} }) {
+export async function createTenant(db, env, { name, jurisdiction = "US", settings = {} }) {
   const id = uuid();
   await db.prepare("INSERT INTO tenants (id, name, environment, jurisdiction, settings, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(id, name, env.IGL_ENV || "production", jurisdiction, JSON.stringify(settings), nowIso()).run();
   await seedPurposes(db, id);
@@ -72,7 +72,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
     const asked = params.scope ? String(params.scope).split(/[\s+]+/).filter(Boolean) : have;
     const granted = asked.filter((s) => have.includes(s));
     if (!granted.length) return oauthError("invalid_scope", "None of the requested scopes are granted to this client.");
-    const { token, expiresIn } = mintToken(signer, { tenantId: row.tenant_id, keyId: row.id, scopes: granted, identityId: row.identity_id });
+    const { token, expiresIn } = await mintToken(signer, { tenantId: row.tenant_id, keyId: row.id, scopes: granted, identityId: row.identity_id, issuer: env.RUNTIME_LOCAL_ISSUER });
     return json({ access_token: token, token_type: "Bearer", expires_in: expiresIn, scope: granted.join(" ") }, 200, { "cache-control": "no-store", pragma: "no-cache" });
   }
 
@@ -117,6 +117,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       return json({ tenantId, clientId: key.id, apiKey: key.secret, scopes: key.scopes }, 201);
     }
     if (path === "/admin/tenants") {
+      if (env.RUNTIME_STANDALONE && env.IGL_COMMERCIAL_MODE && env.IGL_COMMERCIAL_MODE !== "off") throw E.forbidden("Use commercial tenant provisioning in this deployment.");
       await platformOrAdmin(request, env, db, signer, url, { adminOk: false });
       validate(body, { required: ["name"], fields: { name: { type: "string", maxLength: 200 }, jurisdiction: { type: "string" }, settings: { type: "object" } } });
       const tenantId = await createTenant(db, env, body);
@@ -129,6 +130,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       validate(body, { fields: { scopes: { type: "array" }, label: { type: "string" }, identityId: { type: "string", uuid: true }, jurisdiction: { type: "string" } } });
       const scopes = (body.scopes || SCOPES).filter((s) => SCOPES.includes(s));
       if (!scopes.length) throw E.unprocessable("scopes must include at least one of " + SCOPES.join(", "), { code: "validation" });
+      if (body.identityId && !await db.prepare("SELECT id FROM identities WHERE tenant_id=?1 AND id=?2 AND status='active'").bind(p.tenantId, body.identityId).first()) throw E.notFound("No active identity in this tenant.");
       const key = await issueKey(db, env, { tenantId: p.tenantId, scopes, label: body.label, identityId: body.identityId ?? null, jurisdiction: body.jurisdiction ?? null });
       await appendAudit(db, p.tenantId, { eventType: "key.issued", actor: p.actor, resource: { type: "api_key", id: key.id }, action: "key.issue", requestId, details: { scopes, label: body.label ?? null } });
       return json({ clientId: key.id, apiKey: key.secret, scopes, tenantId: p.tenantId }, 201);
@@ -138,7 +140,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       validate(body, { required: ["clientId"], fields: { clientId: { type: "string", maxLength: 64 } } });
       const key = await db.prepare("SELECT id, tenant_id, status, scopes FROM api_keys WHERE id = ?1").bind(body.clientId).first();
       if (!key) throw E.notFound("No key with that clientId.");
-      if (key.tenant_id !== p.tenantId && !p.scopes.includes("igl.platform")) throw E.forbidden("That key belongs to another tenant.", { code: "tenant_mismatch" });
+      if (key.tenant_id !== p.tenantId && (env.RUNTIME_STANDALONE || !p.scopes.includes("igl.platform"))) throw E.forbidden("That key belongs to another tenant.", { code: "tenant_mismatch" });
       if (key.status !== "active") return json({ clientId: key.id, status: key.status });
       await db.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?1").bind(key.id).run();
       await appendAudit(db, key.tenant_id, { eventType: "key.revoked", actor: p.actor, resource: { type: "api_key", id: key.id }, action: "key.revoke", requestId, details: { self: key.id === p.keyId } });

@@ -1,0 +1,41 @@
+# A distinct synthetic destination. No regulator or enterprise credentials.
+services:
+  wellreporter-staging:
+    image: ${IGL_RUNTIME_IMAGE:-igl-standalone:local}
+    build:
+      context: ../..
+      dockerfile: deploy/standalone/Dockerfile
+    command: ["node", "deploy/standalone/wellreporter-staging.mjs"]
+    environment:
+      IGL_WELLREPORTER_SYNTHETIC_ONLY: "1"
+      HOST: 0.0.0.0
+      PORT: "8840"
+      WELLREPORTER_DATABASE: /data/wellreporter-staging.sqlite
+      WELLREPORTER_FIXTURE_FILE: /run/secrets/fixture
+      WELLREPORTER_WRITE_TOKEN_FILE: /run/secrets/write_token
+      WELLREPORTER_READ_TOKEN_FILE: /run/secrets/read_token
+      WELLREPORTER_TLS_CERT_FILE: /run/secrets/tls_certificate
+      WELLREPORTER_TLS_KEY_FILE: /run/secrets/tls_key
+    ports: ["127.0.0.1:${WELLREPORTER_HOST_PORT:-8840}:8840"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["wellreporter-staging-data:/data"]
+    secrets: [fixture, write_token, read_token, tls_certificate, tls_key]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+secrets:
+  fixture:
+    file: ${WELLREPORTER_FIXTURE_SECRET_FILE:-./secrets/wellreporter-fixture.json}
+  write_token:
+    file: ${WELLREPORTER_WRITE_SECRET_FILE:-./secrets/wellreporter-write-token}
+  read_token:
+    file: ${WELLREPORTER_READ_SECRET_FILE:-./secrets/wellreporter-read-token}
+  tls_certificate:
+    file: ${WELLREPORTER_TLS_CERT_SECRET_FILE:-./secrets/wellreporter-tls-cert.pem}
+  tls_key:
+    file: ${WELLREPORTER_TLS_KEY_SECRET_FILE:-./secrets/wellreporter-tls-key.pem}
+volumes:
+  wellreporter-staging-data:
