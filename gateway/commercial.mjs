@@ -38,8 +38,8 @@ export function verifyLicense(envelope,{issuerId,issuerPublicKey,deploymentId,fi
   if(c.version!==1||c.audience!=="igl-runtime"||c.deploymentId!==deploymentId||c.fingerprint!==fingerprint||p?.profile!=="private"||c.planVersion!==p.version||typeof c.customerRef!=="string"||!c.customerRef||typeof c.licenseId!=="string"||!Number.isSafeInteger(c.issuedAt)||!Number.isSafeInteger(c.expiresAt)||c.issuedAt>now||c.expiresAt<=now||c.expiresAt-c.issuedAt>30*DAY||c.monthlyAdmissions!==p.monthlyAdmissions)return null;
   return c;
 }
-export function createCommercial({db,transaction:tx,env,signer,testSession}){
-  const finix=configureFinix(env);
+export function createCommercial({db,transaction:tx,env,signer,testSession,liveStore}){
+  const finix=liveStore ? liveStore.finix : configureFinix(env);
   const mode=env.IGL_COMMERCIAL_MODE||"off";
   if(!["off","managed","licensed"].includes(mode))throw Error("Invalid IGL_COMMERCIAL_MODE");
   const get=(q,...args)=>db.prepare(q).bind(...args).first();
@@ -233,6 +233,6 @@ export function createCommercial({db,transaction:tx,env,signer,testSession}){
     }
     throw E.notFound();
   }
-  const storefront=createStorefront({env,db,signer,testSession,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash});
+  const storefront=createStorefront({env,db,signer,testSession,liveStore,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash});
   return {mode,handle,check,admit,fingerprint,storefront};
 }
