@@ -113,21 +113,22 @@ export class StoreTest extends DurableObject {
     const cache=this.webhookCache;
     if(cache?.id===id&&cache.app===app&&cache.until>Date.now())return cache.hook;
     // Bound provider reads, including when /ready is polled during a failure.
-    this.webhookCache={id,app,hook:null,until:Date.now()+15000};
+    const fail=reason=>{this.webhookCache={id,app,hook:null,reason,until:Date.now()+15000};return null;};
     try{
       const res=await fetch("https://finix.sandbox-payments-api.com/webhooks/"+id,{
         method:"GET",redirect:"error",signal:AbortSignal.timeout(5000),
-        headers:{"finix-version":FINIX_VERSION,authorization:"Basic "+btoa(user+":"+pass)}});
-      if(!res.ok)return null;
+        headers:{"content-type":"application/json","finix-version":FINIX_VERSION,authorization:"Basic "+btoa(user+":"+pass)}});
+      if(!res.ok)return fail("http_"+res.status);
       const wh=await res.json(),events=wh.enabled_events;
-      if(wh.id!==id||wh.application!==app||wh.url!==origin+"/v1/store/finix"||
-        wh.enabled!==true||wh.is_accepting_events===false||!wh.secret_signing_key||
-        !Array.isArray(events)||events.length!==1||events[0].entity!=="transfer"||
-        !Array.isArray(events[0].types)||[...events[0].types].sort().join(",")!=="created,updated")return null;
+      if(wh.id!==id||wh.application!==app||wh.url!==origin+"/v1/store/finix")return fail("binding");
+      if(wh.enabled!==true||wh.is_accepting_events===false)return fail("disabled");
+      if(!wh.secret_signing_key)return fail("signing_key");
+      if(!Array.isArray(events)||events.length!==1||events[0].entity!=="transfer"||
+        !Array.isArray(events[0].types)||[...events[0].types].sort().join(",")!=="created,updated")return fail("events");
       const hook={id,key:wh.secret_signing_key};
       this.webhookCache={id,app,hook,until:Date.now()+300000};
       return hook;
-    }catch{return null;}
+    }catch{return fail("unreachable");}
   }
   async hook(){
     const prior=await this.storage.get("hook");
@@ -159,7 +160,8 @@ export class StoreTest extends DurableObject {
     const webhook=p==="/v1/store/finix";
     const existingHook=()=>e.FINIX_WEBHOOK_ID!==undefined?this.configuredHook():this.storage.get("hook");
     if(request.method==="GET"&&p==="/ready")return json({storage:"ready",login:!!(e.GH_CLIENT_ID&&e.GH_CLIENT_SECRET&&e.GH_TEST_ID),
-      finix:!!(e.FINIX_USERNAME&&e.FINIX_PASSWORD&&e.FINIX_APPLICATION_ID&&e.FINIX_MERCHANT_ID),webhook:!!await existingHook()});
+      finix:!!(e.FINIX_USERNAME&&e.FINIX_PASSWORD&&e.FINIX_APPLICATION_ID&&e.FINIX_MERCHANT_ID),webhook:!!await existingHook(),
+      webhookCheck:e.FINIX_WEBHOOK_ID===undefined?"automatic":this.webhookCache?.reason||(this.webhookCache?.hook?"verified":"configuration")});
     if(request.method==="GET"&&["/api/store","/callback"].includes(p))return this.login(request,url);
     if(request.method!=="POST"||!(webhook||p==="/api/store"))throw E.notFound();
     const session=await this.storage.get("session");
