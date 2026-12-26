@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Plans &amp; billing · ID-ME.AI</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse 65% 490px at 50% -160px,#30294a,transparent),#0a0a0c;color:#fafafd;font:16px/1.5 system-ui,sans-serif}
+nav,main,footer{width:min(1060px,92%);margin:auto}
+nav,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+nav{height:84px;border-bottom:1px solid #ffffff20}
+a{color:#beb6ff;text-underline-offset:4px}nav a,footer a{text-decoration:none}
+.brand{display:flex;align-items:center;gap:16px;color:white;font-weight:640;letter-spacing:.04em}
+.brand img{width:76px;max-height:36px;border-right:1px solid #ffffff3a;padding-right:14px}
+main{padding:clamp(40px,7vw,84px) 0}
+header{text-align:center;margin-bottom:42px}
+h1,h2,p{margin:0}h1{font-size:clamp(36px,5vw,62px);letter-spacing:-.055em;line-height:1.13;margin:14px 0}
+p,footer,small{color:#bdbbc9}small,footer{font-size:14px}
+.eyebrow{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:#bfb6ff}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+article,#account{border:1px solid #ffffff24;background:#151519;border-radius:20px;padding:clamp(22px,3vw,34px);display:flex;flex-direction:column;gap:18px}
+article:nth-child(2){background:linear-gradient(160deg,#27243e,#181721);border-color:#9884f1}
+h2{font-size:22px;letter-spacing:-.03em}.price{font-size:42px;font-weight:580;letter-spacing:-.05em}.price small{letter-spacing:0;font-weight:400}
+.btn,button{cursor:pointer;background:#f2f1fb;color:#15141b;border:0;border-radius:10px;display:block;text-align:center;padding:14px 16px;text-decoration:none;font:600 15px system-ui}
+article .btn{margin-top:auto}article:nth-child(2) .btn,button{background:#bfb6ff}
+button:disabled{opacity:.6;cursor:wait}.btn:hover,button:hover{background:white}
+.bar{margin-top:26px;flex-wrap:wrap}footer{border-top:1px solid #ffffff20;padding:24px 0;flex-wrap:wrap}
+#account{max-width:540px;margin:auto;overflow-wrap:anywhere}
+input[type=text]{display:block;width:100%;background:#0a0a0c;color:white;border:1px solid #706c7f;border-radius:8px;font:inherit;padding:12px;margin:8px 0 18px}
+form button{width:100%}input[type=checkbox]{accent-color:#bfb6ff;width:18px;height:18px;vertical-align:middle}
+#payment-form{background:white;color:#161621;padding:16px;border-radius:8px}
+#notice{color:#ffc7aa;margin:20px auto;max-width:540px}
+.secondary{background:transparent;color:#ddd9fa;border:1px solid #555366}.secondary:hover{background:#292635}
+[hidden],:empty#notice{display:none!important}
+@media(max-width:780px){.grid{grid-template-columns:1fr}article{gap:12px}nav{height:68px;font-size:14px}header{margin-bottom:26px}.price{font-size:34px}}
+</style>
+<script defer src="/store.js"></script>
+</head>
+<body>
+<nav><a class="brand" href="/"><img src="/brand/IGL-horizontal-reverse.svg" alt="IGL">ID-ME.AI</a><a href="/api/store?plan=account">My account ↗</a></nav>
+<main>
+<section id="plans">
+<header><div class="eyebrow">IGL Runtime · Sandbox preview</div>
+<h1>Choose your workspace.</h1>
+<p>Set limits on what AI can do and keep a record of each action.</p></header>
+<div class="grid">
+<article><h2>Free sandbox</h2><div class="price">$0</div><p>Try a request in the developer console and inspect its signed receipt.</p><small>No card required</small><a class="btn" href="/#console">Try the console</a></article>
+<article><h2>Developer</h2><div class="price">$99 <small>/ month</small></div><p>Connect your first app and check permissions before AI takes action.</p><small>100,000 operations per month</small><a class="btn" href="/api/store?plan=developer">Choose Developer →</a></article>
+<article><h2>Business</h2><div class="price">$499 <small>/ month</small></div><p>Run more automated work across your team’s connected apps.</p><small>1,000,000 operations per month</small><a class="btn" href="/api/store?plan=business">Choose Business →</a></article>
+</div>
+<div class="bar"><small>USD · Test payments only · Cancel monthly renewal in My account.</small><a href="/#sales">Need a private deployment? Contact sales ↗</a></div>
+</section>
+<section id="account" hidden>
+<div class="eyebrow" id="step">Sandbox · Signing in</div><h2 id="heading">Checking your account…</h2>
+<p id="detail"></p>
+<form id="signup" hidden><label>Workspace name<input name="organization" type="text" maxlength="120" required autocomplete="organization" placeholder="Your name or company"></label><button>Continue to payment →</button></form>
+<label id="agreement" hidden><input id="consent" type="checkbox"> I agree to the <a target="_blank" rel="noopener" id="terms">terms</a> and authorize <strong id="price"></strong> until I cancel in My account. Use a Finix test card only.</label>
+<div id="payment-form" hidden></div>
+<button id="open" hidden>Open workspace →</button>
+<p id="workspace" hidden></p>
+<button id="refresh" hidden>Check payment</button>
+<button id="cancel" class="secondary" hidden>Cancel renewal</button>
+<a href="/store">View plans</a>
+</section>
+<p id="notice" role="alert"></p>
+<noscript>Enable JavaScript to sign in and manage billing.</noscript>
+</main>
+<footer><span>© SMEPro Technologies, LLC</span><a href="/#sales">Billing help ↗</a></footer>
+</body></html>
