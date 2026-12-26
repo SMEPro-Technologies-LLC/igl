@@ -1,0 +1,25 @@
+[
+  {
+    "id": "wellreporter-outbox",
+    "tenantId": "<isolated-staging-tenant>",
+    "action": "production_report.release",
+    "resourceType": "production_report",
+    "dimensions": {
+      "data_classes": ["test"],
+      "action_types": ["filing"],
+      "subject_regions": ["US-TX"],
+      "org_regions": ["US-TX"],
+      "destination_regions": ["US-TX"],
+      "sectors": ["energy"]
+    },
+    "parameters": {
+      "operatorId": {"type": "string", "required": true, "maxLength": 80},
+      "period": {"type": "string", "required": true, "maxLength": 7}
+    },
+    "submitUrl": "https://<isolated-staging-host>/igl/v1/release",
+    "verifyUrl": "https://<isolated-staging-host>/igl/v1/verify",
+    "credentialEnv": "WELLREPORTER_STAGE_WRITE_TOKEN",
+    "verifyCredentialEnv": "WELLREPORTER_STAGE_READ_TOKEN",
+    "requiresSignedInvocation": true
+  }
+]
