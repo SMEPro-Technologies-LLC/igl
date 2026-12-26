@@ -18,14 +18,21 @@ const redirect=(location,value)=>new Response(null,{status:303,headers:{location
 const unavailable=()=>json({detail:"Sandbox setup incomplete."},503);
 
 function database(sql){
-  return {prepare(query){
+  return {
+    // seedPurposes batches its inserts inside the existing signup transaction.
+    async batch(statements){
+      const results=[];
+      for(const stmt of statements)results.push(await stmt.run());
+      return results;
+    },
+    prepare(query){
     const make=(args=[])=>{
       const exec=()=>sql.exec(query,...args.map(v=>v??null));
       return {
         bind:(...values)=>make(values),
         first:async column=>{const [r]=exec().toArray();return r?(column?r[column]:r):null;},
         all:async()=>({success:true,results:exec().toArray()}),
-        run:async()=>{const cursor=exec();cursor.toArray();return {success:true,meta:{changes:cursor.rowsWritten}};}
+        run:async()=>{exec().toArray();return {success:true,meta:{changes:sql.exec("SELECT changes() AS n").one().n}};}
       };
     };
     return make();
