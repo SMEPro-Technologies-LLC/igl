@@ -31,13 +31,19 @@ let ready;
 const env={TEST:{get:()=>state,idFromName:n=>n},GH_CLIENT_ID:"fixture",GH_CLIENT_SECRET:"fixture",GH_TEST_ID:"25",FINIX_APPLICATION_ID:"APfixture",FINIX_MERCHANT_ID:"MUfixture",FINIX_USERNAME:"test",FINIX_PASSWORD:"fixture",IGL_STORE_TEST_EMAIL:"fixture@example.invalid"};
 const state=new StoreTest({storage,blockConcurrencyWhile:f=>ready=f()},env);await ready;
 const origin="https://igl-store-acceptance.morning-cake-9876.workers.dev";
-let s,hookCount=0,posts=0,transfer;
+let s,hookCount=0,posts=0,transfer,lookup=0;
+const registered={id:"WHregistered",application:"APfixture",url:origin+"/v1/store/finix",enabled:true,
+  secret_signing_key:"pinned-fixture",enabled_events:[{entity:"transfer",types:["updated","created"]}]};
+let registeredResponse;
 globalThis.fetch=async(url,opts)=>{
  const u=new URL(url),path=u.pathname;
  if(u.hostname==="github.com")return Response.json({access_token:"fixture",scope:""});
  if(u.hostname==="api.github.com")return Response.json({id:25});
  assert.equal(u.hostname,"finix.sandbox-payments-api.com");
  const body=opts.body&&JSON.parse(opts.body);
+ if(path==="/webhooks/WHregistered"){
+  assert.equal(opts.method,"GET");lookup++;return Response.json(registeredResponse);
+ }
  if(path==="/webhooks"){hookCount++;return Response.json({id:"WHfixture",application:"APfixture",enabled:true,secret_signing_key:"fixture",...body});}
  if(path==="/identities")return Response.json({id:"IDfixture"});
  if(path==="/payment_instruments")return Response.json({type:"PAYMENT_CARD",identity:"IDfixture",id:"PIfixture",enabled:true,application:"APfixture"});
@@ -76,6 +82,24 @@ await req("/v1/store/finix",{method:"POST",body:raw},401);
 for(let i=0;i<2;i++)await req("/v1/store/finix",{method:"POST",body:raw,headers:{"finix-signature":"timestamp="+ts+", sig="+sig}});
 assert.equal((await call("status")).active,true);
 assert.ok((await call("workspace")).receiptId);
+assert.equal(db.prepare("SELECT count(*) n FROM commercial_store_cycles").get().n,1);
+// A pinned endpoint must work before sign-in and must never cause a second POST.
+env.FINIX_WEBHOOK_ID="WHregistered";
+kv.delete("session");
+for(const fields of [{id:"WHother"},{application:"APother"},{url:origin+"/wrong"},{enabled:false},
+ {secret_signing_key:null},{enabled_events:[{entity:"transfer",types:["created"]}]}]){
+  registeredResponse={...registered,...fields};state.webhookCache=null;
+  assert.equal((await (await req("/ready")).json()).webhook,false);
+  await req("/v1/store/finix",{method:"POST",body:raw},503);
+}
+registeredResponse=registered;state.webhookCache=null;
+const check=await (await req("/ready")).json();
+assert.equal(check.webhook,true);
+assert.equal(JSON.stringify(check).includes(registered.secret_signing_key),false);
+const notify=key=>({"finix-signature":"timestamp="+ts+", sig="+createHmac("sha256",key).update(ts+":"+raw).digest("hex")});
+await req("/v1/store/finix",{method:"POST",body:raw,headers:notify("fixture")},401);
+await req("/v1/store/finix",{method:"POST",body:raw,headers:notify(registered.secret_signing_key)});
+assert.equal(lookup,7);assert.equal(hookCount,1);assert.equal(posts,1);
 assert.equal(db.prepare("SELECT count(*) n FROM commercial_store_cycles").get().n,1);
 db.close();
 console.log("PASS — Worker fixture: GitHub sign-in, one webhook, signup, exactly one $99 sandbox cycle, unsigned event refused, replay-safe signed payment and receipt.");
