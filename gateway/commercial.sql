@@ -64,3 +64,18 @@ CREATE TABLE IF NOT EXISTS commercial_finix_checkouts (
   environment TEXT NOT NULL CHECK(environment IN ('sandbox','live')),
   link_id TEXT UNIQUE, created_at INTEGER NOT NULL
 );
+
+-- One isolated storefront workspace per verified Access subject.
+CREATE TABLE IF NOT EXISTS commercial_store (
+  owner_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL UNIQUE REFERENCES commercial_accounts(tenant_id),
+  person_id TEXT NOT NULL, client_id TEXT NOT NULL, service_id TEXT NOT NULL,
+  plan_json TEXT NOT NULL, merchant TEXT NOT NULL, application TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('signup','creating','pending','active','canceled','review')),
+  buyer TEXT, instrument TEXT, subscription_id TEXT UNIQUE, consent_at INTEGER, terms_url TEXT,
+  anchor_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS commercial_store_cycles (
+  transfer_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES commercial_store(tenant_id),
+  cycle INTEGER NOT NULL, invoice_id TEXT NOT NULL UNIQUE REFERENCES commercial_invoices(id),
+  UNIQUE(tenant_id,cycle)
+);

@@ -9,6 +9,7 @@ import {E,json,readJson,uuid} from "../platform/api/src/lib/http.js";
 import {canonical,sha256,ServiceSigner} from "../platform/api/src/lib/crypto.js";
 
 import { CATALOG } from "../platform/ops/src/billing.js";
+import { createStorefront } from "./storefront.mjs";
 import { configureFinix, finixInvoice } from "./finix.mjs";
 
 export const LICENSE_DOMAIN="IGL-COMMERCIAL-LICENSE-v1:";
@@ -82,8 +83,8 @@ export function createCommercial({db,transaction:tx,env,signer}){
     await run("INSERT INTO commercial_admissions(execution_id,tenant_id,period_key,admitted_at) VALUES(?,?,?,?)",execution,tenant,period,Date.now());
   }
   const audit=(p,tenant,event,resource,details)=>appendAudit(db,tenant,{actor:p.actor,eventType:"commercial."+event,resource,details});
-  async function invoice(tenant,p,start){
-    const id=uuid(),invoiceId=uuid(),end=termEnd(start,p.interval),paid=p.amountMinor===0;
+  async function invoice(tenant,p,start,end=termEnd(start,p.interval)){
+    const id=uuid(),invoiceId=uuid(),paid=p.amountMinor===0;
     await run("INSERT INTO commercial_terms VALUES(?,?,?,?,?,?,?)",id,tenant,p.id,JSON.stringify(p),start,end,paid?"active":"pending");
     await run("INSERT INTO commercial_invoices VALUES(?,?,?,?,?,?,?)",invoiceId,tenant,id,p.amountMinor,p.currency,paid?"paid":"open",Date.now());
     return {id,invoiceId,startAt:start,endAt:end,amountMinor:p.amountMinor,currency:p.currency,status:paid?"paid":"open"};
@@ -114,10 +115,10 @@ export function createCommercial({db,transaction:tx,env,signer}){
       return json({tenantId:tenant,clientId:admin.id,identityId:admin.identityId,apiKey:admin.secret,planId:selected.id,billing,note:"Store this initial credential securely; it is never returned again."},201);
     });
   }
-  async function payment(p,tenant,invoiceId,kind,b,source){
+  async function payment(p,tenant,invoiceId,kind,b,source,atomic=tx){
     exact(b,["eventRef","amountMinor","currency"]);
     const eventRef=string(b.eventRef,"unique external settlement/reversal reference"),requestHash=hash({tenant,invoiceId,kind,...b});
-    return tx(async()=>{
+    return atomic(async()=>{
       const event=await get("SELECT * FROM commercial_billing_events WHERE event_ref=?",eventRef);
       if(event){if(event.request_hash!==requestHash)throw E.conflict("Billing event reference reused with different details");return json({status:kind,replayed:true});}
       const i=await get("SELECT * FROM commercial_invoices WHERE tenant_id=? AND id=?",tenant,invoiceId);if(!i)throw E.notFound();
@@ -168,7 +169,7 @@ export function createCommercial({db,transaction:tx,env,signer}){
       const usage=await get("SELECT count(*) AS admitted, SUM(CASE WHEN e.status='verified' THEN 1 ELSE 0 END) AS verified FROM commercial_admissions a JOIN runtime_executions e ON e.id=a.execution_id AND e.tenant_id=a.tenant_id WHERE a.tenant_id=? AND a.period_key=?",p.tenantId,monthKey());
       const installed=await get("SELECT license_json FROM commercial_installation WHERE tenant_id=?",p.tenantId);
       let effective=null;try{effective=await entitlement(p.tenantId);}catch(error){if(error.status!==403)throw error;}
-      return json({account,finixCheckout:finix?"sandbox":null,canManageCommercial:platform,activeTerm:term,effective,usage:{period:monthKey(),admitted:usage.admitted,verified:usage.verified??0},invoices:await all("SELECT i.*, t.plan_id FROM commercial_invoices i JOIN commercial_terms t ON i.term_id=t.id AND i.tenant_id=t.tenant_id WHERE i.tenant_id=? ORDER BY i.created_at DESC LIMIT 100",p.tenantId),deployments:await all("SELECT * FROM commercial_deployments WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId),licenses:await all("SELECT id,deployment_id,issued_at,expires_at FROM commercial_licenses WHERE tenant_id=? ORDER BY issued_at DESC LIMIT 100",p.tenantId),installedLicense:installed?JSON.parse(installed.license_json).claims:null});
+      return json({account,finixCheckout:finix?.origin?"sandbox":null,canManageCommercial:platform,activeTerm:term,effective,usage:{period:monthKey(),admitted:usage.admitted,verified:usage.verified??0},invoices:await all("SELECT i.*, t.plan_id FROM commercial_invoices i JOIN commercial_terms t ON i.term_id=t.id AND i.tenant_id=t.tenant_id WHERE i.tenant_id=? ORDER BY i.created_at DESC LIMIT 100",p.tenantId),deployments:await all("SELECT * FROM commercial_deployments WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId),licenses:await all("SELECT id,deployment_id,issued_at,expires_at FROM commercial_licenses WHERE tenant_id=? ORDER BY issued_at DESC LIMIT 100",p.tenantId),installedLicense:installed?JSON.parse(installed.license_json).claims:null});
     }
     const checkout=path.match(/^\/v1\/commercial\/invoices\/([^/]+)\/finix\/(checkout|verify)$/);
     if(checkout && request.method==="POST"){
@@ -192,6 +193,7 @@ export function createCommercial({db,transaction:tx,env,signer}){
       return tx(async()=>{await run("UPDATE commercial_accounts SET state=? WHERE tenant_id=?",b.state,tenant);await audit(p,tenant,"state",{type:"tenant",id:tenant},{state:b.state});return json({state:b.state});});
     }
     if(path==="/v1/commercial/renew"&&mode==="managed"){
+      if(await get("SELECT tenant_id FROM commercial_store WHERE tenant_id=?",tenant))throw E.conflict("Finix manages this subscription");
       exact(b,["planId"]);const selected=planFor(b.planId);if(selected.profile==="sandbox"&&env.IGL_ENV!=="sandbox")throw E.unprocessable("Sandbox plan requires sandbox");
       return tx(async()=>{const last=await get("SELECT * FROM commercial_terms WHERE tenant_id=? AND status<>'reversed' ORDER BY end_at DESC LIMIT 1",tenant);if(last&&(last.status==="pending"||last.start_at>Date.now()))throw E.conflict("An unresolved or future term already exists");const billing=await invoice(tenant,selected,Math.max(Date.now(),last?.end_at??0));await audit(p,tenant,"renewal_invoiced",{type:"invoice",id:billing.invoiceId},{planId:selected.id});return json({billing},201);});
     }
@@ -231,5 +233,6 @@ export function createCommercial({db,transaction:tx,env,signer}){
     }
     throw E.notFound();
   }
-  return {mode,handle,check,admit,fingerprint};
+  const storefront=createStorefront({env,db,signer,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash});
+  return {mode,handle,check,admit,fingerprint,storefront};
 }

@@ -6,7 +6,7 @@ import { ApiError, E, json } from "../platform/api/src/lib/http.js";
 
 const mismatch = () => E.conflict("Finix payment could not be matched to this invoice. Contact billing support.");
 const pending = () => json({ status: "pending" }, 202);
-const secret = (env, key) => env[key + "_FILE"] ? readFileSync(env[key + "_FILE"], "utf8").trim() : env[key];
+export const secret = (env, key) => env[key + "_FILE"] ? readFileSync(env[key + "_FILE"], "utf8").trim() : env[key];
 const https = value => {
   const url = new URL(value);
   if (url.protocol !== "https:" || url.username || url.password) throw Error("Expected a secure Finix checkout URL");
@@ -27,17 +27,17 @@ export function configureFinix(env) {
     throw Error("Missing Finix sandbox credentials, merchant or application ID");
   }
   const terms = https(env.FINIX_TERMS_URL).href;
-  const origin = https(env.FINIX_CHECKOUT_ORIGIN).origin;
+  const origin = env.FINIX_CHECKOUT_ORIGIN ? https(env.FINIX_CHECKOUT_ORIGIN).origin : null;
   return { client, merchant, application, terms, origin };
 }
 
-async function provider(call) {
+export async function provider(call) {
   try { return await call(); }
   catch { throw new ApiError(502, "Finix unavailable", "Unable to verify payment with Finix."); }
 }
 
 export async function finixInvoice({ config, tenant, invoiceId, action, get, run, payment, principal, audit }) {
-  if (!config) throw E.notFound();
+  if (!config?.origin) throw E.notFound();
   const { client, merchant, application, origin, terms } = config;
   const invoice = await get(`SELECT i.*, t.plan_id, t.end_at, a.state AS account_state
     FROM commercial_invoices i JOIN commercial_terms t ON t.id=i.term_id AND t.tenant_id=i.tenant_id
