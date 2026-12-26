@@ -103,6 +103,35 @@ function provisionWizard(target,plans,mode,g){
     }catch(error){status(error.message);}finally{sending=false;next.disabled=false;back.disabled=false;}
   };
 }
+function invoiceCheckout(node,invoice,g){
+  if(invoice.status!=="open"||!["developer","business"].includes(invoice.plan_id))return;
+  const path="/v1/commercial/invoices/"+encodeURIComponent(invoice.id)+"/finix/";
+  const actions=el("div",undefined,"actions"),start=el("button","Start Finix test checkout"),check=el("button","Check payment","secondary");
+  const note=el("p","Sandbox only. No live payment or automatic renewal.");
+  const link=el("a","Open secure Finix checkout");link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
+  let watching=false,busy=false;
+  const submit=async action=>{
+    if(g!==generation||busy)return;
+    busy=true;start.disabled=true;check.disabled=true;
+    try{
+      const result=await api("POST",path+action,{});
+      if(g!==generation)return;
+      if(result.status==="paid"){await commercial();return;}
+      if(result.checkoutUrl){
+        link.href=result.checkoutUrl;link.hidden=false;start.hidden=true;
+        note.textContent="Complete the sandbox payment in Finix. Return here to verify it.";
+      }else note.textContent="Waiting for Finix to confirm payment.";
+    }catch(error){if(g===generation)note.textContent=error.message;}
+    finally{busy=false;start.disabled=false;check.disabled=false;}
+  };
+  start.onclick=()=>submit("checkout");check.onclick=()=>submit("verify");
+  link.onclick=()=>{
+    if(watching)return;
+    watching=true;
+    window.addEventListener("focus",()=>{watching=false;submit("verify");},{once:true});
+  };
+  actions.append(start,link,check);node.append(note,actions);
+}
 async function commercial(){
   const g=++generation;clear();status("Loading commercial account…");
   try{
@@ -116,7 +145,7 @@ async function commercial(){
       displayList(target,"Tenant account",[data.account],x=>x.customer_ref+" · "+x.state);
       displayList(target,"Execution entitlement",data.effective?[data.effective]:[],x=>x.planId);
       displayList(target,"Monthly usage",[data.usage],x=>x.period+" · "+x.admitted+" admitted / "+x.verified+" verified");
-      displayList(target,"Invoices",data.invoices,x=>x.id+" · "+x.status+" · "+(x.amount_minor/100).toLocaleString("en-US",{style:"currency",currency:x.currency}));
+      displayList(target,"Invoices",data.invoices,x=>x.id+" · "+x.status+" · "+(x.amount_minor/100).toLocaleString("en-US",{style:"currency",currency:x.currency}),data.finixCheckout==="sandbox"?(node,invoice)=>invoiceCheckout(node,invoice,g):undefined);
       displayList(target,"Deployments",data.deployments,x=>x.id+" · "+x.status);
       displayList(target,"Issued licenses",data.licenses,x=>x.id+" · expires "+new Date(x.expires_at).toISOString());
       if(data.installedLicense)displayList(target,"Installed private license",[data.installedLicense],x=>x.licenseId);

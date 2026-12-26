@@ -14,6 +14,11 @@
 !gateway/
 !gateway/*.mjs
 !gateway/schema.sql
+!gateway/commercial.sql
+!platform/ops/
+!platform/ops/src/
+!platform/ops/src/finix.js
+!platform/ops/src/billing.js
 !gateway/openapi.json
 !deploy/
 !deploy/standalone/

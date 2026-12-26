@@ -9,8 +9,8 @@ hosted product portal should front the commercial API. The Runtime console at
 | Plan | Price | Deployment | Monthly protected admissions |
 |---|---:|---|---:|
 | Sandbox | Free | Isolated sandbox | 0 |
-| Developer | $99/month | SMEPro hosted | 1,000 |
-| Business | $499/month | SMEPro hosted | 10,000 |
+| Developer | $99/month | SMEPro hosted | 100,000 |
+| Business | $499/month | SMEPro hosted | 1,000,000 |
 | Enterprise Cloud | $30,000/year | Managed | 100,000 |
 | Enterprise Private | $60,000/year | Customer hosted | 100,000 |
 | OEM | Quote | Negotiated | Negotiated |
@@ -43,7 +43,7 @@ docker compose -f compose.yml -f compose.commercial-managed.yml up -d --build
 Mount secrets readable by the service user (UID 1000), not other users. For HA,
 use `docker compose -f compose.postgres.yml -f compose.commercial-postgres.yml up -d --build`
 with the existing PostgreSQL migration, writer, and shared signer configuration.
-PostgreSQL schema version 2 adds commercial tables/triggers to version 1.
+PostgreSQL schema version 3 adds invoice checkout records. Migrate from version 1 or 2 before serving.
 Back up first; run the existing migration procedure before updating replicas.
 SQLite adds the commercial schema on startup. Do not use SQLite with replicas.
 
@@ -94,8 +94,53 @@ verify the provider event and map it to the correct invoice/tenant. Send JSON
 with matching X-IGL-Tenant-ID, X-IGL-Billing-Timestamp (Unix seconds), and
 X-IGL-Billing-Signature (hex HMAC-SHA256 of timestamp + newline + exact raw body).
 Five-minute freshness window, unique event reference. Do not use this to
-simulate payment in production. Card checkout, identity signup UI, processor
-adapter, tax calculation and invoice delivery are not supplied by this profile.
+simulate payment in production. The relay is separate from the Finix sandbox integration below.
+
+## Finix test checkout
+
+The standalone service reuses the existing Ops Finix client and ID-ME.AI
+catalog. New Developer and Business terms use the catalog amounts and monthly
+allowances (term version 2). Existing term snapshots are unchanged. Enterprise
+contracts, automatic overage charges and recurring card collection are excluded.
+
+Use a dedicated sandbox database, credentials and test merchant. Set the following
+on an isolated standalone sandbox, never on the production Compose profile.
+
+```sh
+export IGL_ENV=sandbox IGL_COMMERCIAL_MODE=managed
+export IGL_FINIX_CHECKOUT=sandbox FINIX_ENV=sandbox
+export FINIX_USERNAME_FILE=/run/secrets/finix-username
+export FINIX_PASSWORD_FILE=/run/secrets/finix-password
+export FINIX_MERCHANT_ID='<Finix sandbox merchant ID>'
+export FINIX_APPLICATION_ID='<Finix sandbox application ID>'
+export FINIX_TERMS_URL='<approved HTTPS terms URL>'
+export FINIX_CHECKOUT_ORIGIN='<exact HTTPS origin of the merchant’s sandbox payment links>'
+```
+
+Use the existing bootstrap and provisioning procedures, then open the invoice
+in Commercial & licensing. Select **Start Finix test checkout** and open the
+hosted payment link. After returning to the console it checks payment. Use
+**Check payment** again if the provider is still processing it.
+
+For portal integrations, POST an empty JSON object to
+`/v1/commercial/invoices/{invoiceId}/finix/checkout` with tenant-admin
+authentication. Open the returned checkoutUrl in a new tab. POST an empty
+object to the corresponding `/finix/verify` endpoint on return. A 202 means
+pending. Only the server can confirm the payment, using the invoice, link,
+attempt, matching successful debit and reversals from Finix. Duplicate
+verification does not reapply the same payment. There is no background poller.
+The existing payment ledger governs later reversals through a reconciled
+operator action or separately verified relay. A lost create response, expired
+link, partial refund or ambiguous record needs operator reconciliation in
+Finix before issuing a replacement invoice. Never void or settle an open
+checkout manually without first reconciling and disabling any active link.
+
+Checkout defaults to off. Live mode and sandbox checkout on production are
+rejected. Test doubles cover provider behavior in CI. Before any live rollout,
+validate with the actual Finix sandbox account, including field names, API
+permissions, approved terms, link origin and a real sandbox test-card payment.
+This integration takes one payment per invoice and never creates a recurring
+charge. Card entry remains on Finix. No provider credentials belong in Git.
 
 ## Customer-hosted license
 
@@ -122,7 +167,7 @@ deployments require separate infrastructure configuration and operational
 validation.
 
 The portal must authorize signup, verify email/SSO and ownership, securely
-broker credentials, integrate a payment processor, and then call provisioning.
+broker credentials, use the approved live Finix integration, and call provisioning.
 Do not allow anonymous public requests to activate paid terms or administer
 the Runtime. Enterprise cloud orchestration and live integrations are separate
 deployment work; these Compose profiles do not create external cloud accounts.
