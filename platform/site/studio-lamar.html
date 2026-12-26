@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fall 2026 · Lamar University | IGL Studio</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/studio-lamar.css">
+<script type="module" src="/studio-lamar.js"></script>
+</head>
+<body>
+<header>
+<button id="home" aria-label="University overview" class="brand"><img src="/brand/IGL-horizontal-primary.svg" alt="IGL">Studio</button>
+<div id="find"><div class="search"><span data-icon="search"></span><input type="search" id="q" aria-label="Search the university" placeholder="Search Lamar…" autocomplete="off" spellcheck="false" aria-controls="results"><kbd>/</kbd></div>
+<div id="results" hidden></div></div>
+<div class="actions">
+<button id="gaps"><span data-icon="flag"></span>Review gaps <b>451</b></button>
+<button id="sources" title="Sources and method" aria-label="Sources and method"><span data-icon="info"></span></button>
+<button id="export" title="Export all records as CSV" aria-label="Export CSV"><span data-icon="download"></span></button></div>
+</header>
+<main>
+<div id="top">
+<div id="breadcrumbs"></div>
+<div class="tabs"><button id="map"><span data-icon="graph"></span>Map</button><button id="list"><span data-icon="list"></span>List</button></div>
+</div>
+<div id="canvas">
+<svg id="scene" xmlns="http://www.w3.org/2000/svg" aria-label="Academic relationship map" role="group"></svg>
+<div id="loading" role="status">Opening the map…</div>
+<div id="peek" hidden></div>
+<div id="pagebar" hidden></div>
+</div>
+<div id="directory" hidden></div>
+<div id="bottom"><div id="legend"></div>
+<div id="tools"><button id="minus" title="Zoom out" aria-label="Zoom out">−</button><button id="fit" title="Fit map" aria-label="Fit map">100%</button><button id="plus" title="Zoom in" aria-label="Zoom in">+</button><button id="center" title="Recenter" aria-label="Recenter"><span data-icon="fit"></span></button></div></div>
+</main>
+<noscript>Enable JavaScript to explore the university.</noscript>
+<dialog id="inspect" aria-label="Section evidence"><div class="line"><b id="caption"></b><button id="done">Close ×</button></div><div id="evidence"></div></dialog>
+<dialog id="method" aria-labelledby="methodTitle">
+<div class="line"><h2 id="methodTitle">About the map</h2><button id="close">Close</button></div>
+<h3>What the map shows</h3>
+<p>Explore six colleges and two additional groupings from the public records. Choose a department, course or instructor to follow its links. Department names are shortened on the map. Some units are administrative. The 42 labels cover the departments in these records.</p>
+<p>Instructor nodes group exact display names across both sources. Namesakes may share a node. Use a section to check the original records. The university view counts distinct course codes. The 451 courses in Review gaps have at least one unpaired record.</p>
+<h3>Two public sources</h3>
+<p>On December 26, 2026, the <a href="https://www.lamar.edu/students/registrar/registration/course-schedules.html" target="_blank" rel="noopener">Registrar’s Search Classes link ↗</a> led to <a href="https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search" target="_blank" rel="noopener">Banner Browse Classes ↗</a>. Fall 2026, no other filters, 50 per page. All 36 pages yielded 1,762 distinct registration numbers (CRNs). Page numbers refer to the original order. No administrative access.</p>
+<p><a href="https://lamar.campusconcourse.com/search?search_performed=1&amp;session=Fall&amp;year=2026&amp;timeframe=past&amp;template=non" target="_blank" rel="noopener">Public Concourse search ↗</a> returned 2,772 Fall 2026 past, non-template syllabi. The Fall syllabus report supplied academic units, date ranges and text for comparison. One extra public record, COMM-1315 DD, is labeled “Dummy Course for Mass Reg” and stays visible.</p>
+<h3>Course and section identity</h3>
+<p>We mapped Banner’s subject names to Concourse prefixes and joined the subject, course number and exact section label for this term. Education covers EDUC (3305, 3350, 4321) and EDUD (the observed 6000-level numbers). All 1,761 paired rows agree on title and primary instructor after decoding entities and reversing name order. Banner names additional instructors on 56. Name matches alone cannot confirm identity.</p>
+<p>Course totals compare sets of section labels. Concourse contains 2,707 distinct course and section pairs. Forty repeated 00 groups add 65 records. We preserve each syllabus ID and keep 0 separate from 00. The sole Banner-only label is SOCI-3326 section 0. The comparison has 2,773 rows including that row. Export downloads all rows on the map or the filtered rows in List.</p>
+<h3>Why a match may be missing</h3>
+<p>Of 1,011 unpaired syllabi, 303 have no course in the public schedule. Among the other 708, 530 share dates and at least three long fields, including grading, with another syllabus that has a Banner match. Fifteen more share a listed instructor and dates. The remaining 163 have neither signal. Possible links never count as confirmed matches.</p>
+<p>Compared fields include meeting times, objectives, outcomes, materials, policies, grading and outline. Each matching field must exceed 120 characters after whitespace normalization. Shared templates can produce similarities. We show all text candidates when available, otherwise instructor candidates. Dates compare syllabus periods with published meeting ranges. These can differ in meaning.</p>
+<p>Lamar documents <a href="https://www.lamar.edu/forms/luonline/course-merge-request.html" target="_blank" rel="noopener">merged courses ↗</a> and <a href="https://www.lamar.edu/finance-and-operations/financial-services/payroll/academic-calendar-with-parts-of-term.html" target="_blank" rel="noopener">parts of term ↗</a>. Confirm a specific relationship with a syllabus-to-CRN mapping, parent and child links, and schedule visibility or status history. Public results alone cannot establish enrollment, cancellations, or why a section was omitted.</p>
+</dialog>
+</body></html>
