@@ -59,6 +59,12 @@ export default {
        request.headers.get("content-type")!=="application/json"))return new Response(null,{status:403});
     if(request.method==="POST"&&Number(request.headers.get("content-length"))>(p==="/api/store"?4096:1000000))
       return new Response(null,{status:413});
+    // Finix probes the URL before issuing a signing key. Answer outside
+    // the Durable Object queue, which may itself be waiting for registration.
+    if(p==="/v1/store/finix"&&request.method==="POST"&&Number(request.headers.get("content-length"))<=32){
+      const probe=(await request.clone().text()).trim();
+      if(probe===""||probe==="{}")return json({reachable:true});
+    }
     return env.TEST.get(env.TEST.idFromName("acceptance-v1")).fetch(request);
   }
 };
