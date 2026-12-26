@@ -26,9 +26,8 @@ enabled = true
 
 # The marketing agents: one application an hour, in registry order (src/marketing.js scheduledRun).
 # Drafts are queued for approval; nothing is posted by the schedule itself.
-# Retire only this Worker's cron trigger. /healthz arms the durable alarm.
-[triggers]
-crons = []
+# /healthz arms the clock. Omit triggers entirely: even an empty array
+# issues a schedules PUT that fails at the account quota.
 
 [[durable_objects.bindings]]
 name = "OPS_CLOCK"
