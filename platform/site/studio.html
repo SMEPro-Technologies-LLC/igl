@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IGL Studio · Check a WellReporter filing</title>
+<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/studio.css">
+<script type="module" src="/studio.js"></script>
+</head>
+<body>
+<header><nav><a href="/" aria-label="IGL home"><img src="/brand/IGL-horizontal-primary.svg" alt="IGL"></a>
+<strong>Studio</strong><a href="/store/login?plan=account" class="account">My account ↗</a></nav></header>
+<main>
+<div class="stepper"><b>WellReporter</b><ol aria-label="Setup"><li aria-current="step">Connect</li><li>Try</li><li>Pay</li><li>Activate</li></ol></div>
+<section id="start">
+<div class="intro">
+<div>
+<p class="label">Filing check</p>
+<h1>Is this the file<br> you approved?</h1>
+<p>Compare a report with its WellReporter record. See if anything changed before you send it.</p>
+<div class="buttons"><button id="connect">Use my files →</button><button class="light" id="try">Try an example</button></div>
+<small>Free to check. No card needed.</small></div>
+<svg viewBox="0 0 410 340" aria-hidden="true">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#c6e3ea"/><stop offset="1" stop-color="#ffedca"/></linearGradient>
+<clipPath id="arch"><path d="M15 315V181a190 170 0 0 1 380 0v134Z"/></clipPath></defs>
+<g clip-path="url(#arch)"><path fill="url(#sky)" d="M0 0H410V320H0Z"/>
+<circle cx="284" cy="123" r="57" fill="#fff9df"/><path d="M0 216L97 184 236 220 410 173V324H0" fill="#82b2ad"/>
+<path d="M0 228L93 218 257 238 410 206V340H0" fill="#3b8082"/>
+<path d="M0 259Q187 210 420 253V330H0" fill="#153f4b"/>
+<g fill="none" stroke="#112d3e" stroke-width="8" stroke-linejoin="round"><path d="M120 248L169 126 216 248M137 209H199L150 176H187L139 210M54 246H296M78 144L106 211"/>
+<path d="M74 146L269 98" stroke-width="15"/><path d="M291 142V249M55 200H109V243H55Z" stroke-width="4"/></g>
+<path fill="#112d3e" d="M250 76L273 68Q298 96 292 151L268 146Z M274 218H306V246H274Z"/>
+<circle fill="#112d3e" cx="103" cy="205" r="25"/><circle fill="#d8e2d0" cx="103" cy="205" r="7"/>
+<path d="M-8 261Q133 253 290 331M46 326Q236 246 450 262" fill="none" stroke="#478080" stroke-width="2"/></g>
+<rect x="236" y="187" width="128" height="129" rx="13" fill="#fff"/><path d="M258 215H333M258 233H317M258 251H300" stroke="#96baba" stroke-width="7" stroke-linecap="round"/>
+<circle cx="340" cy="284" r="38" fill="#087264"/><path d="M323 283L336 296 359 271" fill="none" stroke="white" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</div>
+<div class="note"><b>What you’ll need</b><p>Your report and its WellReporter record. Your files stay on this device. Studio never submits a filing.</p></div>
+</section>
+<section id="files" hidden>
+<p class="label">Connect by file</p><h1>Choose two files</h1>
+<p>In <a href="https://wellreporter.com" target="_blank" rel="noopener noreferrer">WellReporter ↗</a>, open the filing. Select <b>Chain of custody</b>, then <b>Download record (JSON)</b>.</p>
+<label>1 &nbsp; The record (.json)<input id="record" type="file" accept=".json,application/json"></label>
+<label>2 &nbsp; The original report<input id="report" type="file"></label>
+<small>These files stay here. This check does not sync your account.</small>
+<div class="buttons"><button id="compare" disabled>Check my files →</button><button class="light reset">Back</button></div>
+</section>
+<section id="result" hidden>
+<p class="label" id="mode"></p><h1 id="headline"></h1><p id="message"></p>
+<div id="facts"><p id="what"></p><ul id="checks"></ul></div>
+<small>Studio checks the files you provide. It cannot confirm who created the record or whether an agency accepted the report.</small>
+<div class="buttons"><button id="next"></button><button class="light reset">Start over</button></div>
+</section>
+<section id="paid" hidden><p class="label">Workspace active</p><h1>Save your check</h1>
+<p id="owner"></p><p>Save a signed receipt of the matching file fingerprints. Only the fingerprints go to your workspace. Keep both files with the receipt.</p>
+<small>This records your comparison. It does not approve a filing.</small>
+<div class="buttons"><button id="save">Save receipt</button><a id="download" class="button" hidden>Download signed receipt</a><button class="light reset">Start over</button></div></section>
+<p role="alert" id="error"></p><noscript>Turn on JavaScript to check your files.</noscript>
+<aside><b>Need a signed receipt?</b> It’s included with IGL Developer ($99 USD a month) and Business. You’ll need GitHub to sign in. You can stop after the free check.</aside>
+</main>
+<footer><a href="/store/terms">Terms</a><a href="/store/privacy">Privacy</a><a href="mailto:support@smeprotech.com">Get help</a></footer>
+</body></html>
