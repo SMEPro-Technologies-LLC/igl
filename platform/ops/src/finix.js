@@ -49,7 +49,7 @@ export const listMerchants = (env) => listAll(env, "/merchants?limit=20", "merch
 export const listSubscriptions = (env) => listAll(env, "/subscriptions?limit=100", "subscriptions", 10);
 export const listTransfers = (env, limit = 100) => listAll(env, `/transfers?limit=${limit}`, "transfers", 3);
 export const getSubscription = (env, id) => api(env, `/subscriptions/${encodeURIComponent(id)}`, {redirect:"error"});
-export const getIdentity = (env, id) => api(env, `/identities/${encodeURIComponent(id)}`);
+export const getIdentity = (env, id) => api(env, `/identities/${encodeURIComponent(id)}`, {redirect:"error"});
 
 /** A monthly evergreen plan for an application tier, tagged with the application and tier so the console can find it again. */
 export function createPlan(env, { merchantId, appId, tier, name, description, amountCents, trialDays = 0 }) {
@@ -104,8 +104,8 @@ export const getTransferReversals = (env, id) =>
 
 // Recurring storefront payments share the Ops API version and authentication.
 // Only a Finix.js token is accepted when creating a payment instrument.
-export const createBuyer = (env, email) => api(env, "/identities", {
-  method: "POST", redirect: "error", body: JSON.stringify({ entity: { email }, identity_roles: ["BUYER"] })
+export const createBuyer = (env, email, testProfile = false) => api(env, "/identities", {
+  method: "POST", redirect: "error", body: JSON.stringify({ entity: { email, ...(testProfile && env.FINIX_ENV==="sandbox" ? {first_name:"SMEPro Test",last_name:"Buyer"} : {}) }, identity_roles: ["BUYER"] })
 });
 export const tokenizeBuyerCard = (env, identity, token) => api(env, "/payment_instruments", {
   method: "POST", redirect: "error", body: JSON.stringify({ identity, type: "TOKEN", token })
