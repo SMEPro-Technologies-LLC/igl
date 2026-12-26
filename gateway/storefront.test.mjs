@@ -1,13 +1,60 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync,sign,createHmac} from "node:crypto";
-import {mkdtempSync,rmSync} from "node:fs";
+import {verifyReceipt} from "../platform/api/src/lib/audit.js";
+import {createContext,runInContext} from "node:vm";
+import {mkdtempSync,rmSync,readFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {ServiceSigner} from "../platform/api/src/lib/crypto.js";
 import {startRuntime} from "../deploy/standalone/server.mjs";
 import {onRequestGet,onRequestPost} from "../platform/site/functions/api/store.js";
 import {period,createStorefront} from "./storefront.mjs";
+
+// Execute the deployed client script with a small DOM fixture. Keep the real
+// Pages handler, runtime, signed identity and DB in the loop.
+function storefrontClient(env,token){
+  const html=readFileSync(new URL("../platform/site/store.html",import.meta.url),"utf8");
+  const inputs=Object.fromEntries([...html.matchAll(/\sid="([^"]+)"/g)].map(([,id])=>[id,{hidden:true}]));
+  inputs.signup.elements={organization:{value:"Workspace"}};
+  let script,form;
+  const document={getElementById:id=>inputs[id],querySelectorAll:()=>[],createElement:()=>({}),
+    head:{append:node=>{script=node;}}};
+  const window={Finix:{PaymentForm(id,mode,application,options){
+    assert.equal(id,"payment-form");
+    assert.equal(mode,"sandbox");
+    assert.equal(application,env.FINIX_APPLICATION_ID);
+    form=options;
+  }}};
+  const origin="https://preview.invalid";
+  const ctx=createContext({window,document,URLSearchParams,location:{search:"?plan=developer"},
+    clearTimeout:()=>{},setTimeout:()=>{},confirm:()=>true,
+    fetch:(url,opts)=>onRequestPost({env,request:new Request(origin+url,{...opts,headers:{
+      ...opts.headers,origin,"cf-access-jwt-assertion":token}})})});
+  runInContext(readFileSync(new URL("../platform/site/store.js",import.meta.url),"utf8"),ctx);
+  async function finish(){
+    for(let n=0;n<300&&runInContext("busy",ctx);n++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(runInContext("busy",ctx),false);
+    assert.equal(inputs.notice.textContent,"");
+  }
+  return {inputs,finish,async signup(){
+    await finish();
+    assert.equal(inputs.signup.hidden,false);
+    inputs.signup.onsubmit({preventDefault(){}});
+    await finish();
+    assert.equal(inputs.agreement.hidden,false);
+    assert.equal(script,undefined);
+  },async subscribe(){
+    inputs.consent.checked=true;
+    inputs.consent.onchange();
+    assert.equal(script.src,"https://js.finix.com/v/2/finix.js");
+    script.onload();
+    form.onSubmit(null,{data:{id:"TKfixture"}});
+    await finish();
+    assert.equal(inputs.open.hidden,true);
+    assert.equal(inputs.refresh.hidden,false);
+  }};
+}
 
 test("calendar billing recovers the anchor day after February",()=>{
   const jan=Date.UTC(2028,0,31),feb=Date.UTC(2028,1,29),mar=Date.UTC(2028,2,31);
@@ -100,11 +147,14 @@ test("Pages → Access → signup → Finix fixture → paid term → governed i
   await call(status,401,jwt("owner","ops"));
   await call(status,403,token,"https://other.invalid");
   await call({...signup,email:"spoof@example.invalid"},422);
-  assert.equal((await call(signup)).state,"signup");
+  const ui=storefrontClient(env,token);
+  await ui.signup();
+  assert.equal((await call(status)).state,"signup");
   await call(signup);
   await call({...order,consent:false},422);
   await call({...order,amountMinor:99},422);
-  assert.equal((await call(order)).active,false);
+  await ui.subscribe();
+  assert.equal((await call(status)).active,false);
   await call(order,409);
   assert.equal(posts,1);
   await call({action:"workspace"},403);
@@ -123,14 +173,27 @@ test("Pages → Access → signup → Finix fixture → paid term → governed i
   const active=await call(status);
   assert.equal(active.active,true);
   await notify("TRduplicate",409);
+  await ui.inputs.refresh.onclick();
+  await ui.finish();
+  assert.equal(ui.inputs.open.hidden,false);
+  await ui.inputs.open.onclick();
+  await ui.finish();
+  assert.match(ui.inputs.workspace.textContent,/Signed receipt [a-f0-9-]{36}/);
   const w=await call({action:"workspace"});
   assert.ok(w.identityId&&w.receiptId&&w.tenantId);
+  const stored=await rt.db.prepare("SELECT body FROM receipts WHERE id=? AND tenant_id=?").bind(w.receiptId,w.tenantId).first();
+  const receipt=JSON.parse(stored.body);
+  assert.equal(receipt.publicKey,rt.signer.pub());
+  assert.equal(verifyReceipt(ServiceSigner,receipt).ok,true);
   const other=jwt("other");
   assert.equal((await call(status,200,other)).state,"new");
   await call({action:"workspace"},404,other);
   await rt.close();rt=await launch();
   await notify(renewal.id);
   assert.equal((await call(status)).paidThrough,active.paidThrough);
+  await ui.inputs.cancel.onclick();
+  await ui.finish();
+  assert.match(ui.inputs.detail.textContent,/Renewal canceled/);
   const stopped=await call({action:"cancel"});
   assert.equal(stopped.state,"canceled");
   assert.equal(stopped.active,true);
