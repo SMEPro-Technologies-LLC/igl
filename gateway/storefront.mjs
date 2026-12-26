@@ -40,12 +40,13 @@ export function period(anchor,time){
   return {cycle,start:boundary(cycle),end:boundary(cycle+1)};
 }
 
-export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash}){
+export function createStorefront({env,db,signer,testSession,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash}){
   if(!env.IGL_STOREFRONT||env.IGL_STOREFRONT==="off")return null;
   const access={ACCESS_TEAM_DOMAIN:env.IGL_STORE_ACCESS_TEAM_DOMAIN,ACCESS_AUD:env.IGL_STORE_ACCESS_AUD};
   const signingKey=secret(env,"FINIX_WEBHOOK_SIGNING_KEY");
-  if(env.IGL_STOREFRONT!=="sandbox"||!finix||!signingKey||!access.ACCESS_AUD||
-      !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(access.ACCESS_TEAM_DOMAIN)){
+  const edgeTest=env.IGL_STORE_TEST_MODE==="one-cycle"&&typeof testSession==="function";
+  if(env.IGL_STOREFRONT!=="sandbox"||!finix||!signingKey||(!edgeTest&&(!access.ACCESS_AUD||
+      !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(access.ACCESS_TEAM_DOMAIN)))){
     throw Error("Storefront requires sandbox checkout, webhook signing key and dedicated Access configuration");
   }
   const {client,merchant,application,terms}=finix;
@@ -193,10 +194,10 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
       }
       return json({received:true});
     }
-    if(!request.headers.has("cf-access-jwt-assertion"))throw E.unauthorized();
-    const {claims:c,mode}=await requireAccess(request,access);
+    if(!edgeTest&&!request.headers.has("cf-access-jwt-assertion"))throw E.unauthorized();
+    const {claims:c,mode}=edgeTest?await testSession(request):await requireAccess(request,access);
     const now=Date.now()/1000;
-    if(mode!=="access"||!Number.isFinite(c.exp)||c.exp<=now||c.nbf>now||!c.sub||!c.email)throw E.unauthorized();
+    if(mode!==(edgeTest?"github-test":"access")||!c?.iss||!Number.isFinite(c.exp)||c.exp<=now||c.nbf>now||!c.sub||!c.email)throw E.unauthorized();
     if(single&&String(c.email).toLowerCase()!==tester)throw E.forbidden("Restricted sandbox test");
     const owner=hash([c.iss,c.sub]),b=await readJson(request);
     if(single&&b?.action==="signup"&&b.planId!=="developer")throw E.unprocessable("Developer test only");
