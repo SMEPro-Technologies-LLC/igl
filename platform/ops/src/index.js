@@ -24,6 +24,13 @@ export class OpsClock extends HourlyClock {
 }
 
 export default {
+  // A legacy cron may still be installed during rollout. Only inspect/arm
+  // the singleton and never run the agent directly from a second source.
+  async scheduled(_event, env) {
+    const clock = env.OPS_CLOCK.get(env.OPS_CLOCK.idFromName("marketing-hourly-v1"));
+    const result = await clock.fetch("https://clock.internal/status");
+    if (!result.ok) throw new Error("Could not check operations clock");
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") {

@@ -221,6 +221,13 @@ export async function runAgent(env, appId, trigger = "manual", { integrations } 
 /* The scheduled sweep: one application per hour, in registry order, using the intended UTC slot even if delivery is delayed. */
 export async function scheduledRun(env, apps, slot = Date.now()) {
   const hour = new Date(slot).getUTCHours(); const app = apps[hour % apps.length];
+  // Check the existing run ledger before a cutover or retry. A record
+  // is inserted before the first outbound call, even on incomplete runs.
+  await ensure(env);
+  const seen = await env.INTAKE.prepare(
+    "SELECT status FROM ops_agent_runs WHERE app_id = ?1 AND started_at >= ?2 AND started_at < ?3 AND trigger = 'schedule' ORDER BY started_at DESC LIMIT 1"
+  ).bind(app.id, new Date(slot).toISOString(), new Date(slot + 3600000).toISOString()).first();
+  if (seen) return { ok: true, status: ["done", "partial"].includes(seen.status) ? seen.status : "review" };
   return runAgent(env, app.id, "schedule");
 }
 
