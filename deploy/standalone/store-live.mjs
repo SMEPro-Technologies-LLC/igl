@@ -8,7 +8,7 @@ import {E,ApiError,json,problem,uuid,nowIso} from "../../platform/api/src/lib/ht
 import {createTenant,issueKey} from "../../platform/api/src/admin.js";
 import {newConsent} from "../../platform/api/src/lib/projection.js";
 import {authenticate} from "../../platform/api/src/lib/auth.js";
-import {appendAudit} from "../../platform/api/src/lib/audit.js";
+import {appendAudit,issueReceipt} from "../../platform/api/src/lib/audit.js";
 import api from "../../platform/api/src/index.js";
 import {FINIX_VERSION,finixBase} from "../../platform/ops/src/finix.js";
 import {onRequestGet} from "../../platform/site/functions/store.js";
@@ -149,10 +149,38 @@ export class LiveStore extends DurableObject{
     const now=Date.now();
     const term=await db.prepare("SELECT plan_json,start_at FROM commercial_terms WHERE tenant_id=? AND status='active' AND start_at<=? AND end_at>? ORDER BY start_at DESC LIMIT 1").bind(tenant,now,now).first();
     if(!term)throw E.forbidden();
+    this.admit(tenant,term);
+    return api.fetch(request,env,this.ctx);
+  }
+  admit(tenant,term){
     const allowed=JSON.parse(term.plan_json).monthlyAdmissions;
     const admitted=this.storage.sql.exec("INSERT INTO store_usage VALUES(?,?,1) ON CONFLICT(tenant,month) DO UPDATE SET n=n+1 WHERE n<? RETURNING n",tenant,String(term.start_at),allowed).toArray();
     if(!admitted.length)throw E.tooMany(3600);
-    return api.fetch(request,env,this.ctx);
+  }
+
+  // No file bytes, operator names or filing authority cross this boundary.
+  // The receipt only attests to a customer's submitted fingerprint comparison.
+  async saveCheck(tenant,identityId,term,check){
+    const {record,file,approved}=check;
+    if(![record,file,approved].every(x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x)))
+      throw E.unprocessable("Select a WellReporter record and filing.");
+    if(file!==approved)throw E.conflict("This file does not match the supplied approval.");
+    const key="studio:v1:"+sha256(JSON.stringify([tenant,identityId,record,file]));
+    const previous=await this.storage.get(key);
+    if(previous)return previous;
+    return this.storage.transaction(async txn=>{
+      this.admit(tenant,term);
+      const actor={identityId,organizationId:null,roleIds:[]};
+      const action="studio.wellreporter.record_comparison";
+      await appendAudit(this.db,tenant,{actor,eventType:action,action,resource:{type:"file",id:file},
+        details:{record,approved},requestId:uuid()});
+      const receipt=await issueReceipt(this.db,this.signer,tenant,{actor,
+        authorityDecision:{action,tenantId:tenant,decision:"allow",source:"customer-supplied fingerprints",
+          file,approved,record,filingAuthorized:false},
+        policiesEvaluated:["active-workspace","matching-fingerprints"],evidenceIds:[record,file]});
+      await txn.put(key,receipt);
+      return receipt;
+    });
   }
   async handle(request){
     const u=new URL(request.url),p=u.pathname,e=this.env;
@@ -193,7 +221,7 @@ export class LiveStore extends DurableObject{
         return json({signedOut:true},200,{"set-cookie":cookie("idme","",0)});
       }
     }
-    const liveStore={enabled,session,privacy,buyer:this.buyer.bind(this),provision:this.provision.bind(this),
+    const liveStore={enabled,session,privacy,saveCheck:this.saveCheck.bind(this),buyer:this.buyer.bind(this),provision:this.provision.bind(this),
       finix:{client:this.client,application:e.FINIX_APPLICATION_ID,merchant:e.FINIX_MERCHANT_ID,terms}};
     const runtime=createCommercial({env:{...env,IGL_STOREFRONT:"live",FINIX_WEBHOOK_SIGNING_KEY:stored.key},
       liveStore,db:this.db,signer:this.signer,transaction:fn=>this.storage.transaction(()=>fn())});
