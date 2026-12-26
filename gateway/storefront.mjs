@@ -49,9 +49,15 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
     throw Error("Storefront requires sandbox checkout, webhook signing key and dedicated Access configuration");
   }
   const {client,merchant,application,terms}=finix;
+  // The dedicated acceptance deployment allows one verified tester and one
+  // immutable Developer cycle. Tenant uniqueness survives process restarts.
+  const single=env.IGL_STORE_TEST_MODE==="one-cycle";
+  const tester=env.IGL_STORE_TEST_EMAIL?.trim().toLowerCase();
+  if((env.IGL_STORE_TEST_MODE&&!single)||(single&&!tester)||(!single&&tester))
+    throw Error("One-cycle checkout requires a dedicated test email and mode");
   const ownerRow=owner=>get("SELECT * FROM commercial_store WHERE owner_hash=?",owner);
   const bound=(s,row,plan)=>s.application_id===application&&s.linked_to===merchant&&s.linked_type==="MERCHANT"&&
-    s.amount===plan.amountMinor&&s.currency===plan.currency&&s.billing_interval==="MONTHLY"&&
+    (plan.testCycles!==1||s.total_billing_intervals===1)&&s.amount===plan.amountMinor&&s.currency===plan.currency&&s.billing_interval==="MONTHLY"&&
     s.subscription_details?.collection_method==="BILL_AUTOMATICALLY"&&
     s.buyer_details?.identity_id===row.buyer&&s.buyer_details.instrument_id===row.instrument&&
     s.tags?.customer===row.tenant_id&&s.tags.app==="idme"&&s.tags.tier===plan.id;
@@ -59,8 +65,11 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
   async function signup(owner,email,b){
     if(!["developer","business"].includes(b.planId)||typeof b.organization!=="string"||!b.organization.trim())
       throw E.unprocessable("Choose a monthly plan and workspace name");
-    const plan=planFor(b.planId);
+    const selected=planFor(b.planId);
+    const plan=single?{...selected,testCycles:1}:selected;
     return tx(async()=>{
+      if(single&&await get("SELECT tenant_id FROM commercial_accounts WHERE customer_ref=?","store:single-test"))
+        throw E.conflict("Test workspace already reserved");
       const url=new URL("http://localhost/sandbox/signup");
       const request=new Request(url,{method:"POST",headers:{"content-type":"application/json","cf-connecting-ip":owner},
         body:JSON.stringify({organization:b.organization.trim(),email,jurisdiction:"US"})});
@@ -70,7 +79,7 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
       await run("UPDATE api_keys SET scopes=? WHERE id=?",JSON.stringify(["igl.read"]),clientId);
       const service=await issueKey(db,env,{tenantId,scopes:[],label:"Finix billing"});
       await run("UPDATE api_keys SET status='revoked' WHERE id=?",service.id);
-      await run("INSERT INTO commercial_accounts VALUES(?,?,'active',?)",tenantId,"store:"+owner,Date.now());
+      await run("INSERT INTO commercial_accounts VALUES(?,?,'active',?)",tenantId,single?"store:single-test":"store:"+owner,Date.now());
       await run("INSERT INTO commercial_store (owner_hash,tenant_id,person_id,client_id,service_id,plan_json,merchant,application,state,created_at) VALUES(?,?,?,?,?,?,?,?,'signup',?)",
         owner,tenantId,identityId,clientId,service.identityId,JSON.stringify(plan),merchant,application,Date.now());
       return ownerRow(owner);
@@ -78,7 +87,10 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
   }
 
   async function subscribe(row,email,b,plan){
-    exact(b,["action","token","planId","amountMinor","termsUrl","consent"]);
+    exact(b,["action","token","planId","amountMinor","termsUrl","consent","testCycles"]);
+    if(single!==(plan.testCycles===1)||b.testCycles!==plan.testCycles||
+       (single&&(plan.id!=="developer"||plan.amountMinor!==9900||plan.currency!=="USD")))
+      throw E.unprocessable("Confirm the authorized sandbox cycle");
     if(b.consent!==true||b.termsUrl!==terms||b.amountMinor!==plan.amountMinor||b.planId!==plan.id||
        !/^TK[a-zA-Z0-9_-]{5,120}$/.test(b.token))throw E.unprocessable("Confirm the current price and recurring terms");
     if(row.state!=="signup")throw E.conflict("Check the existing subscription before trying again.");
@@ -98,12 +110,14 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
     try{
       const s=await provider(()=>subscribeBuyer(client,{
         amount:plan.amountMinor,currency:plan.currency,billing_interval:"MONTHLY",linked_type:"MERCHANT",linked_to:merchant,
-        buyer_details:{identity_id:buyer.id,instrument_id:card.id},subscription_details:{collection_method:"BILL_AUTOMATICALLY"},
+        ...(single?{total_billing_intervals:1}:{}),
+        buyer_details:{identity_id:buyer.id,instrument_id:card.id},
+        subscription_details:{collection_method:"BILL_AUTOMATICALLY",send_receipt:false,send_invoice:false},
         nickname:"ID-ME.AI "+plan.id,tags:{app:"idme",tier:plan.id,customer:tenant}
       }));
       const anchor=Date.parse(s.first_charge_at);
       if(!/^subscription_[a-zA-Z0-9_-]+$/.test(s.id)||!bound(s,{...row,buyer:buyer.id,instrument:card.id},plan)||
-          !Number.isFinite(anchor)||!["ACTIVE","NOT_STARTED"].includes(s.state))throw mismatch();
+          !Number.isFinite(anchor)||!(["ACTIVE","NOT_STARTED"].includes(s.state)||(single&&s.state==="EXPIRED")))throw mismatch();
       await run("UPDATE commercial_store SET state='pending',subscription_id=?,anchor_at=? WHERE tenant_id=?",s.id,anchor,tenant);
     }catch(error){
       await run("UPDATE commercial_store SET state='review' WHERE tenant_id=? AND state='creating'",tenant);
@@ -157,6 +171,7 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
       const time=Date.parse(debit.created_at);
       if(!Number.isFinite(time)||time<row.anchor_at||time>Date.now()+300000)throw mismatch();
       const {cycle,start,end}=period(row.anchor_at,time);
+      if(plan.testCycles===1&&cycle!==0)throw mismatch();
       if(await get("SELECT transfer_id FROM commercial_store_cycles WHERE tenant_id=? AND cycle=?",tenant,cycle))throw mismatch();
       await tx(async()=>{
         const bill=await invoice(tenant,plan,start,end);
@@ -182,7 +197,9 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
     const {claims:c,mode}=await requireAccess(request,access);
     const now=Date.now()/1000;
     if(mode!=="access"||!Number.isFinite(c.exp)||c.exp<=now||c.nbf>now||!c.sub||!c.email)throw E.unauthorized();
+    if(single&&String(c.email).toLowerCase()!==tester)throw E.forbidden("Restricted sandbox test");
     const owner=hash([c.iss,c.sub]),b=await readJson(request);
+    if(single&&b?.action==="signup"&&b.planId!=="developer")throw E.unprocessable("Developer test only");
     if(b?.action==="signup")exact(b,["action","organization","planId"]);
     else if(b?.action!=="subscribe")exact(b,["action"]);
     const saved=await lock("store:"+owner,async()=>{
@@ -197,7 +214,7 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
     return lock("tenant:"+tenant,async()=>{
       let row=await ownerRow(owner);
       if(row.application!==application||row.merchant!==merchant)throw mismatch();
-      if(b.action==="signup"&&row.state==="signup"&&["developer","business"].includes(b.planId)){
+      if(!single&&b.action==="signup"&&row.state==="signup"&&["developer","business"].includes(b.planId)){
         await run("UPDATE commercial_store SET plan_json=? WHERE tenant_id=? AND state='signup'",JSON.stringify(planFor(b.planId)),tenant);
         row=await ownerRow(owner);
       }
@@ -231,7 +248,7 @@ export function createStorefront({env,db,signer,finix,tx,get,run,payment,invoice
         return json({tenantId:tenant,receiptId:person.governance.receiptId,identityId:person.identityId,plan:plan.id,monthlyAdmissions:plan.monthlyAdmissions});
       }
       return json({state:row.state,email:c.email,planId:plan.id,amountMinor:plan.amountMinor,
-        active:!!term,paidThrough:term?.end_at,termsUrl:terms,applicationId:application});
+        active:!!term,testCycles:plan.testCycles,paidThrough:term?.end_at,termsUrl:terms,applicationId:application});
     });
   };
 }
