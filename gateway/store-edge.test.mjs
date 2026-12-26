@@ -51,6 +51,8 @@ globalThis.fetch=async(url,opts)=>{
   assert.equal(u.searchParams.get("buyer_identity_id"),"IDfixture");
   const key=path.slice(1);
   if(blockedLedger==="permission")return Response.json({}, {status:403});
+  if(key==="transfers"&&blockedLedger!==key)return Response.json({
+    page:{limit:100,next_cursor:null},_links:{self:{href:blockedLedger==="wrong-filter"?url+"OTHER":url}}});
   return Response.json({_embedded:{[key]:blockedLedger===key?[{id:"existing"}]:[]}});
  }
  if(path==="/subscriptions"){
@@ -61,7 +63,7 @@ globalThis.fetch=async(url,opts)=>{
   s={...body,id:"subscription_fixture",state:"ACTIVE",first_charge_at:now,application_id:"APfixture"};return Response.json(s);
  }
  if(path.startsWith("/subscriptions/"))return Response.json(s);
- if(path.endsWith("/reversals"))return Response.json({_embedded:{transfers:[]}});
+ if(path.endsWith("/reversals"))return Response.json({page:{limit:100,next_cursor:null},_links:{self:{href:url}}});
  if(path==="/transfers/TRfixture")return Response.json(transfer);
  throw Error(path);
 };
@@ -90,7 +92,7 @@ await call("resume",resume,409);
 await call("subscribe",order,409);
 assert.ok(!(await call("status")).review.resume);
 db.prepare("UPDATE commercial_store SET consent_at=?").run(Date.now()-360000);
-for(const why of ["permission","subscriptions","transfers"]){
+for(const why of ["permission","subscriptions","transfers","wrong-filter"]){
   blockedLedger=why;
   assert.ok(!(await call("status")).review.resume);
   await call("resume",resume,409);

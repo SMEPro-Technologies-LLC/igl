@@ -14,6 +14,19 @@ const mismatch=()=>E.conflict("Payment needs review. Contact billing support.");
 const validTransfer=id=>/^TR[a-zA-Z0-9]+$/.test(id);
 const inline=fn=>fn(); // invoice, term and event share one outer transaction
 
+// Finix can omit _embedded for an empty transfer page. Require the
+// exact sandbox collection and filter, an explicit terminal cursor and
+// no next link before interpreting that response as an empty ledger.
+function transfers(page,path,buyer){
+  if(!page||page.page?.next_cursor||page._links?.next?.href)throw mismatch();
+  if(Array.isArray(page._embedded?.transfers))return page._embedded.transfers;
+  if("_embedded" in page||!page.page?.limit||page.page.next_cursor!==null||!page._links?.self?.href)throw mismatch();
+  const url=new URL(page._links.self.href);
+  if(url.origin!=="https://finix.sandbox-payments-api.com"||url.pathname!==path||
+     (buyer&&(url.searchParams.get("buyer_identity_id")!==buyer||[...url.searchParams].length!==1)))throw mismatch();
+  return [];
+}
+
 async function notification(request,key){
   const header=request.headers.get("finix-signature")||"";
   const ts=header.match(/(?:^|,)\s*timestamp=(\d{10})(?=,|$)/)?.[1];
@@ -127,7 +140,12 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     }catch(error){
       await run("UPDATE commercial_store SET state='review' WHERE tenant_id=? AND state='creating'",tenant);
       // Only expose a status code. Provider bodies may contain buyer data.
-      if(edgeTest&&error instanceof FinixError)throw E.conflict("Finix subscription request returned HTTP "+error.status+". Check account before continuing.");
+      if(edgeTest&&error instanceof FinixError){
+        const fields=["total_billing_intervals","billing_interval","buyer_details","subscription_details","instrument_id","identity_id","linked_to","merchant","nickname","tags","permission","unauthorized","email","first_name","last_name","phone","address","country","zip","amount","currency","processing_enabled"];
+        const hints=fields.filter(f=>error.message.toLowerCase().includes(f));
+        const code=/^[A-Z][A-Z_]{2,64}$/.test(error.code)?error.code:"";
+        throw E.conflict(["Sandbox subscription request failed (HTTP "+error.status+").",code,...hints].filter(Boolean).join(" "));
+      }
       if(!(error instanceof FinixError)&&error.status===409)throw error;
       return provider(()=>{throw error;});
     }
@@ -147,7 +165,10 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         const status=e instanceof FinixError?" (HTTP "+e.status+")":"";
         return {message:"Finix could not verify "+resource+status+". Payment remains on hold."};
       }
-      const list=page?._embedded?.[resource];
+      let list=page?._embedded?.[resource];
+      if(resource==="transfers"){
+        try{list=transfers(page,"/transfers",row.buyer);}catch{return {message:"Finix transfer results are incomplete. Payment remains on hold."};}
+      }
       if(!Array.isArray(list)||list.length||page.page?.next_cursor||page._links?.next?.href)
         return {message:"Finix "+resource+" require review. No further payment will be submitted."};
     }
@@ -185,8 +206,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
          debit.amount!==plan.amountMinor||debit.currency!==plan.currency)throw mismatch();
       const existing=await get("SELECT invoice_id FROM commercial_store_cycles WHERE transfer_id=? AND tenant_id=?",debit.id,tenant);
       const page=await provider(()=>getTransferReversals(client,debit.id));
-      const refunds=page._embedded?.transfers;
-      if(!Array.isArray(refunds)||page.page?.next_cursor||page._links?.next?.href)throw mismatch();
+      const refunds=transfers(page,"/transfers/"+debit.id+"/reversals");
       const event=t=>({eventRef:"finix:sandbox:"+t.id,amountMinor:t.amount,currency:t.currency});
       const system=actor(row.service_id);
       if(refunds.length){
