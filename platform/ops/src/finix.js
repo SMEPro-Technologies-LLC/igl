@@ -113,3 +113,9 @@ export const tokenizeBuyerCard = (env, identity, token) => api(env, "/payment_in
 export const subscribeBuyer = (env, body) => api(env, "/subscriptions", {
   method: "POST", redirect: "error", body: JSON.stringify(body)
 });
+
+// Never follow provider-controlled pagination URLs with API credentials.
+export const buyerSubscriptions = (env, buyer) =>
+  api(env, "/subscriptions?buyer_identity_id=" + encodeURIComponent(buyer), { redirect: "error" });
+export const buyerTransfers = (env, buyer) =>
+  api(env, "/transfers?buyer_identity_id=" + encodeURIComponent(buyer), { redirect: "error" });
