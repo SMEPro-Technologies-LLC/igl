@@ -1,10 +1,11 @@
 "use strict";
+const live=document.currentScript?.dataset?.live==="true" && location.origin==="https://id-me.ai";
 const el=id=>document.getElementById(id);
 const choice=new URLSearchParams(location.search).get("plan");
 const names={developer:"Developer",business:"Business"};
 let busy=false,timer,loaded=false;
 async function send(action,fields={}){
-  const r=await fetch("/api/store",{method:"POST",redirect:"error",headers:{"content-type":"application/json"},
+  const r=await fetch(live?"/store/session":"/api/store",{method:"POST",redirect:"error",headers:{"content-type":"application/json"},
     body:JSON.stringify({action,...fields})});
   const data=await r.json();
   if(!r.ok)throw Error(r.status===401?"Sign in again through My account.":data.detail||"Check your account before trying again.");
@@ -26,11 +27,17 @@ async function run(fn){
 }
 function payment(data){
   const box=el("payment-form");
+  if(live)el("billing-name").hidden=false;
   el("consent").checked=false;
   el("terms").href=data.termsUrl;
   el("agreement").hidden=false;
-  el("price").textContent="$"+data.amountMinor/100+(data.testCycles===1?" USD for one month with no renewal":" USD every month until I cancel in My account");
+  el("price").textContent="$"+data.amountMinor/100+(data.testCycles===1?" USD for one month with no renewal":" USD today and every month until I cancel in My account");
   el("consent").onchange=()=>{
+    if(live&&el("consent").checked&&(!el("first").value.trim()||!el("last").value.trim())){
+      el("notice").textContent="Enter your first and last name before continuing.";
+      el("consent").checked=false;return;
+    }
+    el("notice").textContent="";
     box.hidden=!el("consent").checked;
     if(loaded||box.hidden)return;
     loaded=true;
@@ -42,18 +49,18 @@ function payment(data){
       el("consent").checked=false;
       el("notice").textContent="Finix could not load. Check your connection and confirm again.";
     };
-    sdk.onload=()=>window.Finix.PaymentForm("payment-form","sandbox",data.applicationId,{
+    sdk.onload=()=>window.Finix.PaymentForm("payment-form",live?"prod":"sandbox",data.applicationId,{
       paymentMethods:["card"],submitLabel:data.testCycles===1?"Test one billing cycle":"Start monthly subscription",
       onSubmit(error,result){
         if(error||!result?.data?.id||!el("consent").checked){
-          el("notice").textContent="Check the test card and monthly authorization.";return;
+          el("notice").textContent="Check the card and monthly authorization.";return;
         }
         run(async()=>{
           el("consent").checked=false;
           box.hidden=true;
           el("agreement").hidden=true;
           el("heading").textContent="Confirming your subscription…";
-          render(await send("subscribe",{token:result.data.id,consent:true,termsUrl:data.termsUrl,
+          render(await send("subscribe",{token:result.data.id,...(live?{firstName:el("first").value,lastName:el("last").value,privacyUrl:data.privacyUrl}:{}),consent:true,termsUrl:data.termsUrl,
             planId:data.planId,amountMinor:data.amountMinor,testCycles:data.testCycles}));
         });
       }
@@ -62,11 +69,16 @@ function payment(data){
   };
 }
 function render(d){
+  if(live){
+    el("billing-name").hidden=true;
+    el("rotate").hidden=!d.active;
+    el("key").textContent="";el("key").hidden=true;
+  }
   for(const id of ["signup","agreement","payment-form","open","refresh","cancel","workspace"])el(id).hidden=true;
   el("refresh").onclick=refresh;
   el("refresh").textContent="Check account";
   const name=names[d.planId||choice],title=el("heading"),detail=el("detail");
-  const step=s=>el("step").textContent="Sandbox · "+s;
+  const step=s=>el("step").textContent=(live?"":"Sandbox · ")+s;
   if(d.state==="new"||(d.state==="signup"&&names[choice]&&choice!==d.planId)){
     const name=names[choice];
     if(!name){location.replace("/store");return;}
@@ -81,7 +93,7 @@ function render(d){
     return;
   }
   if(d.state==="signup"){
-    step("3 of 3 · Test payment");title.textContent=name+" · $"+d.amountMinor/100+(d.testCycles===1?" for one test cycle":" per month");
+    step(live?"3 of 3 · Payment":"3 of 3 · Test payment");title.textContent=name+" · $"+d.amountMinor/100+(d.testCycles===1?" for one test cycle":" per month");
     detail.textContent="Finix handles your card details. Your workspace opens after payment is verified.";
     payment(d);return;
   }
@@ -127,6 +139,15 @@ el("open").onclick=()=>run(async()=>{
   el("workspace").textContent="Identity verified. Workspace "+w.tenantId+" · "+w.monthlyAdmissions.toLocaleString()+" monthly operations · Signed receipt "+w.receiptId;
   el("workspace").hidden=false;
 });
+if(live){
+  el("logout").onclick=()=>run(async()=>{await send("logout");location.replace("/store");});
+  el("rotate").onclick=()=>run(async()=>{
+    if(!confirm("Issue a workspace key? Your previous workspace API key will stop working immediately."))return;
+    const d=await send("rotate");
+    el("key").textContent="Save this key securely. It is shown once.\nAPI "+d.baseUrl+"\nTenant "+d.tenantId+"\nKey "+d.apiKey;
+    el("key").hidden=false;
+  });
+}
 if(["developer","business","account"].includes(choice)){
   el("plans").hidden=true;el("account").hidden=false;
   refresh();
