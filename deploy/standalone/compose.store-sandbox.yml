@@ -14,6 +14,8 @@ services:
       IGL_COMMERCIAL_MODE: managed
       IGL_FINIX_CHECKOUT: sandbox
       IGL_STOREFRONT: sandbox
+      IGL_STORE_TEST_MODE: one-cycle
+      IGL_STORE_TEST_EMAIL: ${IGL_STORE_TEST_EMAIL:?set verified sandbox tester email}
       IGL_STORE_ACCESS_TEAM_DOMAIN: ${IGL_STORE_ACCESS_TEAM_DOMAIN:?set Access domain}
       IGL_STORE_ACCESS_AUD: ${IGL_STORE_ACCESS_AUD:?set store audience}
       FINIX_ENV: sandbox
