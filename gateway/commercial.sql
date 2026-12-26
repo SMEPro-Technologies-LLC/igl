@@ -54,3 +54,13 @@ CREATE TRIGGER IF NOT EXISTS commercial_admissions_no_update BEFORE UPDATE ON co
 BEGIN SELECT RAISE(ABORT, 'immutable admission'); END;
 CREATE TRIGGER IF NOT EXISTS commercial_admissions_no_delete BEFORE DELETE ON commercial_admissions
 BEGIN SELECT RAISE(ABORT, 'immutable admission'); END;
+
+-- A checkout is reserved before contacting Finix. A lost response requires
+-- explicit reconciliation instead of issuing another payable link on retry.
+CREATE TABLE IF NOT EXISTS commercial_finix_checkouts (
+  invoice_id TEXT PRIMARY KEY REFERENCES commercial_invoices(id),
+  tenant_id TEXT NOT NULL REFERENCES commercial_accounts(tenant_id),
+  merchant_id TEXT NOT NULL, application_id TEXT NOT NULL,
+  environment TEXT NOT NULL CHECK(environment IN ('sandbox','live')),
+  link_id TEXT UNIQUE, created_at INTEGER NOT NULL
+);

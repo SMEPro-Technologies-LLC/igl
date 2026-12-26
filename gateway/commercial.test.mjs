@@ -129,3 +129,81 @@ test("private license is independently signed, bound to installation, expiring a
   await control("POST","/v1/commercial/deployments/dedicated-fixture/revoke",{},200);
   await control("POST",url,{},404);
 });
+
+test("Finix sandbox checkout binds a single invoice to a verified debit and rejects replay across tenants", async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"igl-finix-"));
+  const env={IGL_ENV:"sandbox",IGL_COMMERCIAL_MODE:"managed",BOOTSTRAP_TOKEN:bootstrap,RATE_BURST:"100000",
+    IGL_FINIX_CHECKOUT:"sandbox",FINIX_ENV:"sandbox",FINIX_USERNAME:"test-user",FINIX_PASSWORD:"fixture",
+    FINIX_MERCHANT_ID:"MUtest",FINIX_APPLICATION_ID:"APtest",FINIX_TERMS_URL:"https://example.invalid/terms",
+    FINIX_CHECKOUT_ORIGIN:"https://checkout.example.invalid"};
+  const launch=overrides=>startRuntime({env:{...env,...overrides},dbPath:join(dir,"finix.sqlite"),port:0,test:true});
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  await assert.rejects(launch({FINIX_ENV:"live"}),/isolated managed sandbox/);
+  await assert.rejects(launch({FINIX_BASE_URL:"https://example.invalid"}),/isolated managed sandbox/);
+  const localFetch=globalThis.fetch;
+  let link,created=0,attempt,transfer,reversals=[],lost=false;
+  const links=new Map();
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    const u=new URL(url);
+    if(u.hostname==="127.0.0.1")return localFetch(url,init);
+    assert.equal(u.origin,"https://finix.sandbox-payments-api.com");
+    assert.equal(init.redirect,"error");
+    assert.equal(init.headers.authorization,"Basic "+btoa("test-user:fixture"));
+    if(u.pathname==="/payment_links"){
+      const body=JSON.parse(init.body);
+      created++;
+      if(lost)throw Error("uncertain external response");
+      assert.equal(body.amount_details.total_amount,9900);
+      assert.equal(body.is_multiple_use,false);
+      assert.equal(body.payment_frequency,"ONE_TIME");
+      link={...body,state:"ACTIVE",id:"payment_link_test"+created,application_id:"APtest",link_url:"https://checkout.example.invalid/pay"};
+      links.set(link.id,link);return Response.json(link);
+    }
+    if(u.pathname.startsWith("/payment_links/"))return Response.json(links.get(u.pathname.split("/")[2]));
+    if(u.pathname==="/transfer_attempts"){
+      assert.equal(u.searchParams.get("entity_id"),link.id);
+      return Response.json({_embedded:{transfer_attempts:[attempt]}});
+    }
+    if(u.pathname==="/transfers/TRfixture")return Response.json(transfer);
+    if(u.pathname==="/transfers/TRfixture/reversals")return Response.json({_embedded:{transfers:reversals}});
+    throw Error("Unexpected provider request");
+  });
+  let rt=await launch({});
+  t.after(()=>rt.close());
+  const p=await init(rt);
+  const signup=ref=>provision(rt,p,{name:"Fixture",customerRef:ref,planId:"developer"},ref);
+  const a=await signup("finix-a"),b=await signup("finix-b");
+  const request=(who,invoice,action,status,body={})=>as(rt,who,who.tenantId,"POST","/v1/commercial/invoices/"+invoice.billing.invoiceId+"/finix/"+action,body,status);
+  const check=status=>request(a,a,"verify",status);
+  const detail=who=>as(rt,who,who.tenantId,"GET","/v1/commercial/account",undefined,200);
+  await request(b,a,"checkout",404);
+  await request(a,a,"checkout",422,{amountMinor:1});
+  await check(404);
+  assert.equal(created,0);
+  assert.equal((await request(a,a,"checkout",200)).checkoutUrl,"https://checkout.example.invalid/pay");
+  await rt.close();rt=await launch({});
+  await request(a,a,"checkout",200);assert.equal(created,1);
+  link.link_url="https://other.invalid/pay";await request(a,a,"checkout",409);
+  link.link_url="https://checkout.example.invalid/pay";
+  assert.equal((await check(202)).status,"pending");
+  link.state="COMPLETED";
+  attempt={state:"SUCCEEDED",entity_id:link.id,merchant_id:"MUtest",amount:9900,currency:"USD",transfer_id:"TRfixture"};
+  transfer={type:"DEBIT",state:"SUCCEEDED",merchant:"MUtest",application:"APtest",amount:9900,currency:"USD",id:"TRfixture"};
+  for(const [object,key,value] of [[link.tags,"invoice","other"],[attempt,"entity_id","different"],
+    [transfer,"application","APanother"],[transfer,"merchant","MUelsewhere"],[transfer,"state","FAILED"],
+    [transfer,"amount",1],[transfer,"currency","CAD"],[transfer,"type","REVERSAL"]]){
+    const old=object[key];object[key]=value;await check(409);object[key]=old;
+  }
+  reversals=[{state:"SUCCEEDED"}];await check(409);reversals=[];
+  assert.equal((await detail(a)).effective,null);
+  assert.equal((await check(200)).status,"paid");await check(200);
+  assert.equal((await detail(a)).effective.monthlyAdmissions,100000);
+  await request(b,b,"checkout",200);
+  link.state="COMPLETED";attempt.entity_id=link.id;
+  await request(b,b,"verify",409);
+  assert.equal((await detail(b)).effective,null);
+  assert.equal((await rt.db.prepare("SELECT count(*) AS n FROM commercial_billing_events").first()).n,1);
+  lost=true;const c=await signup("finix-c");
+  await request(c,c,"checkout",502);await request(c,c,"checkout",409);
+  assert.equal(created,3);
+});

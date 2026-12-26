@@ -8,13 +8,18 @@ import {appendAudit} from "../platform/api/src/lib/audit.js";
 import {E,json,readJson,uuid} from "../platform/api/src/lib/http.js";
 import {canonical,sha256,ServiceSigner} from "../platform/api/src/lib/crypto.js";
 
+import { CATALOG } from "../platform/ops/src/billing.js";
+import { configureFinix, finixInvoice } from "./finix.mjs";
+
 export const LICENSE_DOMAIN="IGL-COMMERCIAL-LICENSE-v1:";
 const DAY=86400000;
 const plan=(id,amountMinor,interval,profile,monthlyAdmissions)=>Object.freeze({id,version:1,currency:"USD",amountMinor,interval,profile,monthlyAdmissions});
 export const PLANS=Object.freeze([
   plan("sandbox",0,"month","sandbox",0),
-  plan("developer",9900,"month","managed",1000),
-  plan("business",49900,"month","managed",10000),
+  ...["developer","business"].map(id=>{
+    const item=CATALOG.idme.plans.find(p=>p.tier===id);
+    return Object.freeze({...plan(id,item.amount_cents,"month","managed",item.included.op),version:2});
+  }),
   plan("enterprise-cloud",3000000,"year","managed",100000),
   plan("enterprise-private",6000000,"year","private",100000)
 ]);
@@ -33,6 +38,7 @@ export function verifyLicense(envelope,{issuerId,issuerPublicKey,deploymentId,fi
   return c;
 }
 export function createCommercial({db,transaction:tx,env,signer}){
+  const finix=configureFinix(env);
   const mode=env.IGL_COMMERCIAL_MODE||"off";
   if(!["off","managed","licensed"].includes(mode))throw Error("Invalid IGL_COMMERCIAL_MODE");
   const get=(q,...args)=>db.prepare(q).bind(...args).first();
@@ -162,7 +168,13 @@ export function createCommercial({db,transaction:tx,env,signer}){
       const usage=await get("SELECT count(*) AS admitted, SUM(CASE WHEN e.status='verified' THEN 1 ELSE 0 END) AS verified FROM commercial_admissions a JOIN runtime_executions e ON e.id=a.execution_id AND e.tenant_id=a.tenant_id WHERE a.tenant_id=? AND a.period_key=?",p.tenantId,monthKey());
       const installed=await get("SELECT license_json FROM commercial_installation WHERE tenant_id=?",p.tenantId);
       let effective=null;try{effective=await entitlement(p.tenantId);}catch(error){if(error.status!==403)throw error;}
-      return json({account,canManageCommercial:platform,activeTerm:term,effective,usage:{period:monthKey(),admitted:usage.admitted,verified:usage.verified??0},invoices:await all("SELECT * FROM commercial_invoices WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId),deployments:await all("SELECT * FROM commercial_deployments WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId),licenses:await all("SELECT id,deployment_id,issued_at,expires_at FROM commercial_licenses WHERE tenant_id=? ORDER BY issued_at DESC LIMIT 100",p.tenantId),installedLicense:installed?JSON.parse(installed.license_json).claims:null});
+      return json({account,finixCheckout:finix?"sandbox":null,canManageCommercial:platform,activeTerm:term,effective,usage:{period:monthKey(),admitted:usage.admitted,verified:usage.verified??0},invoices:await all("SELECT i.*, t.plan_id FROM commercial_invoices i JOIN commercial_terms t ON i.term_id=t.id AND i.tenant_id=t.tenant_id WHERE i.tenant_id=? ORDER BY i.created_at DESC LIMIT 100",p.tenantId),deployments:await all("SELECT * FROM commercial_deployments WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",p.tenantId),licenses:await all("SELECT id,deployment_id,issued_at,expires_at FROM commercial_licenses WHERE tenant_id=? ORDER BY issued_at DESC LIMIT 100",p.tenantId),installedLicense:installed?JSON.parse(installed.license_json).claims:null});
+    }
+    const checkout=path.match(/^\/v1\/commercial\/invoices\/([^/]+)\/finix\/(checkout|verify)$/);
+    if(checkout && request.method==="POST"){
+      if(!admin&&!platform)throw E.forbidden("Tenant administrator required");
+      exact(await readJson(request),[]);
+      return finixInvoice({config:finix,tenant:p.tenantId,invoiceId:checkout[1],action:checkout[2],get,run,payment,principal:p,audit});
     }
     if(!platform)throw E.forbidden("Platform commercial administrator required");
     if(request.method!=="POST")throw E.notFound();
