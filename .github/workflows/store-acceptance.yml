@@ -1,0 +1,32 @@
+name: Deploy isolated ID-ME sandbox
+on:
+  push:
+    branches: [feat/standalone-governed-execution-runtime]
+    paths:
+      - .github/workflows/store-acceptance.yml
+      - deploy/standalone/store-edge.mjs
+      - deploy/standalone/store-edge.toml
+permissions:
+  contents: read
+concurrency:
+  group: store-acceptance
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    if: github.repository == 'SMEPro-Technologies-LLC/igl' && github.actor == 'cosudm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node --test gateway/storefront.test.mjs
+      - run: cp platform/site/store.js deploy/standalone/store-client.txt
+      - name: Deploy test worker only
+        run: npx --yes wrangler@4.151.0 deploy --config deploy/standalone/store-edge.toml --name igl-store-acceptance --keep-vars
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
