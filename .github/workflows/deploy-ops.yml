@@ -31,3 +31,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify hourly operations alarm
+        run: |
+          for attempt in {1..12}; do
+            if curl --max-time 10 -fsS https://ops.id-me.ai/healthz -o /tmp/ops-health.json &&
+              node -e 'const {ok, service, schedule:s} = require("/tmp/ops-health.json");
+                if (!ok || service !== "igl-ops" || !s?.next || !Number.isFinite(Date.parse(s.next))) process.exit(1);
+                console.log(s);'; then exit 0; fi
+            sleep 5
+          done
+          echo "::error::Hourly operations alarm is not armed"
+          exit 1
