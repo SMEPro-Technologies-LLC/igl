@@ -29,7 +29,7 @@ function payment(data){
   el("consent").checked=false;
   el("terms").href=data.termsUrl;
   el("agreement").hidden=false;
-  el("price").textContent="$"+data.amountMinor/100+" USD every month";
+  el("price").textContent="$"+data.amountMinor/100+(data.testCycles===1?" USD for one month with no renewal":" USD every month until I cancel in My account");
   el("consent").onchange=()=>{
     box.hidden=!el("consent").checked;
     if(loaded||box.hidden)return;
@@ -43,7 +43,7 @@ function payment(data){
       el("notice").textContent="Finix could not load. Check your connection and confirm again.";
     };
     sdk.onload=()=>window.Finix.PaymentForm("payment-form","sandbox",data.applicationId,{
-      paymentMethods:["card"],submitLabel:"Start monthly subscription",
+      paymentMethods:["card"],submitLabel:data.testCycles===1?"Test one billing cycle":"Start monthly subscription",
       onSubmit(error,result){
         if(error||!result?.data?.id||!el("consent").checked){
           el("notice").textContent="Check the test card and monthly authorization.";return;
@@ -54,7 +54,7 @@ function payment(data){
           el("agreement").hidden=true;
           el("heading").textContent="Confirming your subscription…";
           render(await send("subscribe",{token:result.data.id,consent:true,termsUrl:data.termsUrl,
-            planId:data.planId,amountMinor:data.amountMinor}));
+            planId:data.planId,amountMinor:data.amountMinor,testCycles:data.testCycles}));
         });
       }
     });
@@ -79,16 +79,16 @@ function render(d){
     return;
   }
   if(d.state==="signup"){
-    step("3 of 3 · Test payment");title.textContent=name+" · $"+d.amountMinor/100+" per month";
+    step("3 of 3 · Test payment");title.textContent=name+" · $"+d.amountMinor/100+(d.testCycles===1?" for one test cycle":" per month");
     detail.textContent="Finix handles your card details. Your workspace opens after payment is verified.";
     payment(d);return;
   }
   step(name+" · "+d.email);
   const canceled=d.state==="canceled";
-  el("cancel").hidden=!["active","pending"].includes(d.state);
+  el("cancel").hidden=d.testCycles===1||!["active","pending"].includes(d.state);
   if(d.active){
     title.textContent="Your workspace is active.";
-    detail.textContent=(canceled?"Renewal canceled. ":"")+"Paid through "+new Date(d.paidThrough).toLocaleString()+".";
+    detail.textContent=(d.testCycles===1?"No automatic renewal. ":canceled?"Renewal canceled. ":"")+"Paid through "+new Date(d.paidThrough).toLocaleString()+".";
     el("open").hidden=false;
   }else if(canceled){
     title.textContent="Renewal canceled.";detail.textContent="There is no active paid term.";
