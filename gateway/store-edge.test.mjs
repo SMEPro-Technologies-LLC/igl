@@ -99,12 +99,13 @@ for(const why of ["permission","subscriptions","transfers","wrong-filter"]){
   await call("resume",resume,409);
 }
 blockedLedger=null;
+assert.ok(!(await call("status")).review.resume);
+db.prepare("UPDATE commercial_store_attempt SET revision='initial',denied=0").run();
+await call("resume",resume,409);
+db.prepare("UPDATE commercial_store_attempt SET denied=1").run();
 assert.equal((await call("status")).review.resume,true);
 await call("resume",{...resume,amountMinor:1},409);
 assert.equal(posts,0);
-db.prepare("INSERT INTO commercial_store_recovery SELECT tenant_id,? FROM commercial_store").run(Date.now());
-await call("resume",resume,409);
-db.prepare("UPDATE commercial_store_recovery SET created_at=?").run(Date.now()-90000);
 assert.equal((await call("resume",resume)).state,"pending");
 await call("resume",resume,409);
 await call("subscribe",order,409);

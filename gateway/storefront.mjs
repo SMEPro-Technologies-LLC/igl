@@ -119,6 +119,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       const changed=await run("UPDATE commercial_store SET state='creating',buyer=?,instrument=?,consent_at=?,terms_url=? WHERE tenant_id=? AND state='signup'",
         buyer.id,card.id,Date.now(),terms,tenant);
       if(changed.changes!==1)throw mismatch();
+      if(edgeTest)await run("INSERT INTO commercial_store_attempt (tenant_id,revision,denied) VALUES(?,?,0)",tenant,env.IGL_STORE_KEY_REVISION);
       await audit(actor(row.person_id),tenant,"recurring_consent",{type:"tenant",id:tenant},{plan,terms});
     });
     await schedule(tenant,plan,buyer,card,row);
@@ -141,12 +142,11 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       await run("UPDATE commercial_store SET state='review' WHERE tenant_id=? AND state='creating'",tenant);
       // Only expose a status code. Provider bodies may contain buyer data.
       if(edgeTest&&error instanceof FinixError){
-        const fields=["total_billing_intervals","billing_interval","buyer_details","subscription_details","instrument_id","identity_id","linked_to","merchant","nickname","tags","permission","unauthorized","email","first_name","last_name","phone","address","country","zip","amount","currency","processing_enabled"];
-        const hints=fields.filter(f=>error.message.toLowerCase().includes(f));
-        const code=/^[A-Z][A-Z_]{2,64}$/.test(error.code)?error.code:"";
-        const diagnostic=error.status===422?error.message.replace(/^Finix POST \/subscriptions: /,"")
-          .replace(/[^a-zA-Z0-9_., -]+/g," ").replace(/\b\w{16,}\b|\d{5,}/g,"[redacted]").slice(0,180):"";
-        throw E.conflict(["Sandbox subscription request failed (HTTP "+error.status+").",code,diagnostic||hints.join(" ")].filter(Boolean).join(" "));
+        const denied=error.status===403||error.status===401||
+          (error.status===422&&/access is denied/i.test(error.message));
+        if(denied)await run("UPDATE commercial_store_attempt SET denied=1 WHERE tenant_id=?",tenant);
+        throw E.conflict(denied?"Finix denied subscription creation. No payment was authorized.":
+          "Sandbox subscription request failed (HTTP "+error.status+"). Check account before continuing.");
       }
       if(!(error instanceof FinixError)&&error.status===409)throw error;
       return provider(()=>{throw error;});
@@ -176,16 +176,14 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     }
     const elapsed=Date.now()-row.consent_at;
     if(elapsed<300000||elapsed>7200000)return {message:"No subscription or transfer found. Checkout remains on hold."};
-    const previous=await get("SELECT created_at FROM commercial_store_recovery WHERE tenant_id=?",row.tenant_id);
-    if(previous){
-      const buyer=await provider(()=>getIdentity(client,row.buyer));
-      if(buyer.id===row.buyer&&buyer.entity?.email===tester&&buyer.entity.first_name&&buyer.entity.last_name&&
-         Date.parse(buyer.updated_at)>previous.created_at&&Date.parse(buyer.updated_at)<=Date.now()){
-        return {message:"Buyer profile corrected. Finix confirms no subscription or transfer.",resume:true,previous:previous.created_at};
-      }
-    }
-    return previous?{message:"No subscription or transfer found. Review the sandbox API settings."}:
-      {message:"Finix reports no subscription or transfer for this buyer.",resume:true};
+    const hold={message:"No subscription or transfer found. Review the sandbox API settings."};
+    // The operator identifies an updated sandbox credential configuration.
+    // A timeout or an unknown result cannot be released by a key change.
+    const previous=await get("SELECT revision,denied FROM commercial_store_attempt WHERE tenant_id=?",row.tenant_id);
+    if(!env.IGL_STORE_KEY_REVISION||!previous?.denied||previous.revision===env.IGL_STORE_KEY_REVISION)return hold;
+    const buyer=await provider(()=>getIdentity(client,row.buyer));
+    if(buyer.id!==row.buyer||buyer.entity?.email!==tester||!buyer.entity.first_name||!buyer.entity.last_name)return hold;
+    return {message:"Finix confirms no subscription or transfer. Sandbox permissions updated.",resume:true};
   }
 
   async function reconcile(id,lock){
@@ -289,9 +287,8 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         const approval=await review(row,plan);
         if(!approval?.resume)throw mismatch();
         await tx(async()=>{
-          const claim=approval.previous?
-            await run("UPDATE commercial_store_recovery SET created_at=? WHERE tenant_id=? AND created_at=?",Date.now(),tenant,approval.previous):
-            await run("INSERT OR IGNORE INTO commercial_store_recovery(tenant_id,created_at) VALUES(?,?)",tenant,Date.now());
+          const claim=await run("UPDATE commercial_store_attempt SET revision=?,denied=0 WHERE tenant_id=? AND denied=1 AND revision<>?",
+            env.IGL_STORE_KEY_REVISION,tenant,env.IGL_STORE_KEY_REVISION);
           if(claim.changes!==1)throw mismatch();
           const moved=await run("UPDATE commercial_store SET state='creating' WHERE tenant_id=? AND state='review' AND subscription_id IS NULL",tenant);
           if(moved.changes!==1)throw mismatch();
