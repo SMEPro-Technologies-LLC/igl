@@ -2,52 +2,62 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lamar University course map · IGL Studio</title>
+<title>Fall 2026 · Lamar University | IGL Studio</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/favicon.svg">
-<link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/studio-lamar.css">
 <script type="module" src="/studio-lamar.js"></script>
 </head>
 <body>
-<header><nav><a href="/" aria-label="IGL home"><img src="/brand/IGL-horizontal-primary.svg" alt="IGL"></a>
-<strong><a href="/studio">Studio</a></strong><a class="account" href="/studio">← WellReporter</a></nav></header>
+<header><nav>
+<a href="/studio" class="brand"><img src="/brand/IGL-horizontal-primary.svg" alt="IGL">Studio</a>
+<span class="navline"></span><span class="dept">Education</span>
+<button class="simple" id="sources">Sources &amp; method</button>
+<button class="dark" id="export" disabled>↓ &nbsp; Export CSV</button>
+</nav></header>
 <main>
-<div class="flex introbar"><div><div class="label">Course map &nbsp; / &nbsp; Fall 2026</div>
-<h1>Lamar University</h1><p id="stats">Loading public listings…</p></div>
-<div class="flex"><button id="gaps">Review schedule gaps →</button><button id="sources" class="light">Sources &amp; coverage ↗</button></div></div>
-<noscript>Enable JavaScript to search the map.</noscript>
-<div id="workspace" hidden>
+<div class="heading">
+<div><div class="eyebrow"><i></i>Lamar University <span> / </span> Fall 2026</div>
+<h1>Course comparison</h1></div>
+<div class="date">Public records &nbsp; · &nbsp; Dec 26, 2026</div>
+</div>
+<div id="loading" role="status">Opening the Fall 2026 snapshot…</div>
+<noscript>Enable JavaScript to use the comparison.</noscript>
+<div id="app" hidden>
+<div class="summary">
+<div class="lead"><div><strong>1,115</strong> courses checked</div><p>2,772 Concourse syllabi &nbsp;·&nbsp; 1,762 Banner rows</p></div>
+<div class="distribution">
+<div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="keys"><button data-filter="same"><b>664</b> Same sections</button>
+<button data-filter="partial"><b>278</b> Different sections</button>
+<button data-filter="absent"><b>173</b> Only in Concourse</button></div></div>
+</div>
 <div class="tools">
-<div class="search"><input type="search" id="q" aria-label="Search the map" placeholder="Course, name, section, ID or CRN"></div>
-<select id="college" aria-label="College or unit"></select>
+<div class="search"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+<input type="search" id="q" aria-label="Search" placeholder="Course, instructor, syllabus ID or CRN"></div>
+<select id="unit" aria-label="College"></select>
 <select id="dept" aria-label="Department"></select>
-<select id="check" aria-label="Filter by review reason"></select>
-<button id="reset" class="light">Reset</button>
+<select id="mode" aria-label="Finding"></select>
+<button id="reset" class="simple">Reset</button>
 </div>
-<div class="flex summary"><span id="result" role="status"></span><button class="link" id="csv">Export results ↓</button></div>
-<div id="empty" hidden>No matching records. Try a shorter name or reset the filters.</div>
-<div class="panes" id="panes">
-<div class="panel rail"><div class="flex pad"><h2>Courses</h2><span id="pages"></span></div>
-<div id="courses"></div>
-<div class="flex pager"><button class="light" id="prev">← Previous</button><button class="light" id="next">Next →</button></div></div>
-<div class="panel graph" id="graph" tabindex="-1">
-<div class="flex pad"><h2>Relationships</h2><span id="scope"></span></div>
-<div id="tree"></div>
-<div class="key">Select a section for evidence. Select a name to see related listings.</div>
+<div class="line"><div id="total" role="status"></div>
+<div class="tabs"><button id="list">All courses</button><button id="compare">Compare</button><button id="map">Map</button></div></div>
+<div id="work"></div>
+<footer>IGL Studio &nbsp; / &nbsp; Independent comparison of public listings. A missing label does not prove a class was canceled.</footer>
 </div>
-<div class="panel" id="record" tabindex="-1"></div>
-</div></div>
-<footer>Independent public snapshot · December 26, 2026 · No university sign-in or live sync</footer>
 </main>
-<dialog id="about" aria-labelledby="about-title">
-<div class="flex"><h2 id="about-title">Sources &amp; coverage</h2><button id="close" class="light">Close</button></div>
-<h3>Public syllabi</h3>
-<p><a href="https://lamar.campusconcourse.com/search?search_performed=1&amp;session=Fall&amp;year=2026&amp;timeframe=past&amp;template=non" target="_blank" rel="noopener">Concourse search ↗</a> · Fall 2026, past, non-templates. The index counts each syllabus ID once. Department and college labels come from the Fall syllabus report and public syllabus headers. Instructor links group exact display names. People can share a name.</p>
-<h3>Public class schedule</h3>
-<p>Only Art 1301 and Accounting 2301 were checked. From the <a href="https://www.lamar.edu/students/registrar/registration/course-schedules.html" target="_blank" rel="noopener">Registrar ↗</a>, open <a href="https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search" target="_blank" rel="noopener">Banner Browse Classes ↗</a>. Choose Fall 2026 and enter the subject and course number. Leave the title blank. A CRN is a course registration number.</p>
-<div id="coverage"></div>
-<h3>What a flag means</h3>
-<p>Flags identify records to review. Syllabi and schedule entries can have different purposes. A missing match does not establish cancellation or an error. A blank instructor in search can still have a name in the syllabus. No student data, enrollment counts or private Banner access are used.</p>
+<dialog id="inspect" aria-label="Section evidence"><div class="line"><b id="caption"></b><button id="done">Close ×</button></div><div id="evidence"></div></dialog>
+<dialog id="method" aria-labelledby="methodTitle">
+<div class="line"><h2 id="methodTitle">How to read this comparison</h2><button id="close">Close</button></div>
+<h3>Two public sources</h3>
+<p>On December 26, 2026, the <a href="https://www.lamar.edu/students/registrar/registration/course-schedules.html" target="_blank" rel="noopener">Registrar’s Search Classes link ↗</a> led to <a href="https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search" target="_blank" rel="noopener">Banner Browse Classes ↗</a>. Fall 2026, no other filters, 50 per page. All 36 pages yielded 1,762 distinct registration numbers (CRNs). Page numbers refer to the original order. No administrative access.</p>
+<p><a href="https://lamar.campusconcourse.com/search?search_performed=1&amp;session=Fall&amp;year=2026&amp;timeframe=past&amp;template=non" target="_blank" rel="noopener">Public Concourse search ↗</a> returned 2,772 Fall 2026 past, non-template syllabi. The Fall syllabus report supplied academic units, date ranges and text for comparison. One extra public record, COMM-1315 DD, is labeled “Dummy Course for Mass Reg” and stays visible.</p>
+<h3>Course and section identity</h3>
+<p>We mapped Banner’s subject names to Concourse prefixes and joined the subject, course number and exact section label for this term. Education covers EDUC (3305, 3350, 4321) and EDUD (the observed 6000-level numbers). All 1,761 paired rows agree on title and primary instructor after decoding entities and reversing name order. Banner names additional instructors on 56. Names are display labels, not permanent identities.</p>
+<p>Course totals compare sets of section labels. Concourse contains 2,707 distinct course and section pairs. Forty repeated 00 groups add 65 records. We preserve each syllabus ID and keep 0 separate from 00. The sole Banner-only label is SOCI-3326 section 0. The comparison has 2,773 rows including that row. Filters and exports retain the selected rows. “Show full course” clears filters.</p>
+<h3>Why a match may be missing</h3>
+<p>Of 1,011 unpaired syllabi, 303 have no course in the public schedule. Among the other 708, 530 share dates and at least three long fields, including grading, with another syllabus that has a Banner match. Fifteen more share a listed instructor and dates. The remaining 163 have neither signal. Possible links never count as confirmed matches.</p>
+<p>Compared fields include meeting times, objectives, outcomes, materials, policies, grading and outline. Each matching field must exceed 120 characters after whitespace normalization. Shared templates can produce similarities. We show all text candidates when available, otherwise instructor candidates. Dates compare syllabus periods with published meeting ranges. These can differ in meaning.</p>
+<p>Lamar documents <a href="https://www.lamar.edu/forms/luonline/course-merge-request.html" target="_blank" rel="noopener">merged courses ↗</a> and <a href="https://www.lamar.edu/finance-and-operations/financial-services/payroll/academic-calendar-with-parts-of-term.html" target="_blank" rel="noopener">parts of term ↗</a>. Confirm a specific relationship with a syllabus-to-CRN mapping, parent and child links, and schedule visibility or status history. Public results alone cannot establish enrollment, cancellations, or why a section was omitted.</p>
 </dialog>
 </body></html>

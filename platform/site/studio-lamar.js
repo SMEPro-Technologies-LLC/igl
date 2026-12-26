@@ -1,239 +1,229 @@
-// Fall 2026 is one snapshot. A syllabus ID identifies a listing, never a Banner section.
-const fold = s => s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
-const unique = values => [...new Set(values)].sort();
-const fmt = n => n.toLocaleString('en-US');
-const group = (rows, key) => {
-  const groups = new Map();
-  for (const r of rows) {
-    const k = key(r);
-    if (!groups.has(k)) groups.set(k,[]);
-    groups.get(k).push(r);
-  }
-  return groups;
-};
-const reasons = {
-  unmatched:'No public schedule match', repeated:'Repeated section label',
-  instructor:'Instructor not shown', different:'Instructor names differ',
-  title:'Multiple course titles', unit:'No college designated', placeholder:'Placeholder title'
-};
-const url = id => 'https://lamar.campusconcourse.com/view_syllabus?course_id=' + id;
+const esc = value => String(value??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fold = value => value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const unique = a=>[...new Set(a)];
+const fmt = n=>n.toLocaleString('en-US');
+const syllabus = id=>'https://lamar.campusconcourse.com/view_syllabus?course_id='+id;
+const banner = 'https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search';
+const labels={same:'Same sections',partial:'Different sections',absent:'Only in Concourse',pair:'Exact section',text:'Shared text',name:'Name & dates',other:'No clear link',parent:'Only in Banner'};
+const fields={15:'meeting times',17:'objectives',18:'outcomes',19:'materials',20:'policies',21:'grading',23:'outline'};
+const period = p=>p?.length?p.map(x=>x.slice(0,5)).join(' – '):'No dates';
+const meets = b=>b.meeting.map(x=>x[0]===x[1]?x[0].slice(0,5):period(x)).join(', ')||'No meeting dates';
+const badge=t=>'<span class="pill '+(t==='text'?'textTone':t==='pair'?'pairTone':t)+'">'+labels[t]+'</span>';
+const external=(url,title)=>'<a target="_blank" rel="noopener" href="'+esc(url)+'">'+esc(title)+' ↗</a>';
+const btn=(title,action,cls='text')=>'<button class="'+cls+'" '+action+'>'+esc(title)+'</button>';
+const $=id=>document.getElementById(id);
+
 export function indexData(data) {
-  const rows = data.listings.map(([id,title,code,section,name,college,dept]) =>
-    ({id,title,code,section,name,college,dept,flags:new Map()}));
-  const byID = group(rows,r=>r.id);
-  if (byID.size!==rows.length || rows.some(r=>!/^\d+$/.test(r.id))) throw Error('Check syllabus IDs');
-  const courses = group(rows,r=>r.code);
-  const names = group(rows.filter(r=>r.name),r=>r.name);
-  const sections = group(rows,r=>r.code+' '+r.section);
-  const searches = new Map(data.publicSearches.map(s=>[s.code,s]));
-  for (const r of rows) {
-    const peers = sections.get(r.code+' '+r.section);
-    const titles = unique(peers.map(x=>x.title));
-    r.schedule = searches.get(r.code);
-    r.match = r.schedule?.results.find(x=>x[0]===r.section);
-    if (r.schedule && !r.match) r.flags.set('unmatched','No row had this section label in the public search. Check alternate labels, dates or combined sections before drawing conclusions.');
-    if (peers.length>1) r.flags.set('repeated','This code and section appear under '+peers.length+' syllabus IDs. Check whether these records serve different groups.');
-    if (!r.name) r.flags.set('instructor','Concourse search shows no name. Open the syllabus to check for an instructor.');
-    if (r.match && r.name && fold(r.match[2])!==fold(r.name)) r.flags.set('different','Compare the instructor listed on each source. Names may use different formats.');
-    if (titles.length>1) r.flags.set('title','This course and section label have '+titles.length+' titles. Check for abbreviations or different topics.');
-    if (r.college==='No College Designated') r.flags.set('unit','The listing has no designated college. This can be intentional.');
-    if (/^dummy course\b/i.test(r.title)) r.flags.set('placeholder','The public title suggests an administrative record. Confirm its purpose before counting classes.');
-    r.text = fold([r.id,r.title,r.code,r.code.replace('-',''), 'section', r.section,r.name,r.college,r.dept,
-      r.match ? 'CRN '+r.match[1]+' '+r.match[2] : ''].join(' '));
+  const schedule=new Map(data.banner.map(x=>[x.crn,x])), courses=new Map(), used=new Set();
+  const records=data.listings.map(x=>({...x,b:schedule.get(x.link)}));
+  for(const r of records){
+    if(!courses.has(r.code)) courses.set(r.code,{code:r.code,dept:r.dept,unit:r.unit,rows:[],bs:[]});
+    const c=courses.get(r.code);
+    c.rows.push(r);
+    if(r.b){
+      if(used.has(r.link)||r.b.code!==r.code||r.b.section!==r.section||r.b.title!==r.title||r.b.primary!==r.instructor)throw Error('Bad section join');
+      used.add(r.link);
+    }
   }
-  return {rows,courses,names,sections};
+  for(const b of data.banner){
+    const c=courses.get(b.code);
+    c.bs.push(b);
+    if(!used.has(b.crn)){
+      const r={code:c.code,title:b.title,section:b.section,id:'',link:b.crn,b,unit:c.unit,dept:c.dept,why:'parent',instructor:'',related:[]};
+      records.push(r);c.rows.push(r);
+    }
+  }
+  for(const c of courses.values()){
+    c.status=!c.bs.length?'absent':c.rows.some(r=>r.why!=='pair')?'partial':'same';
+    c.title=(c.rows.find(r=>r.why==='pair')||c.rows[0]).title;
+    c.count=c.rows.filter(r=>r.id).length;
+    c.gaps=c.rows.filter(r=>r.why!=='pair').length;
+    c.rows.sort((a,b)=>a.section.localeCompare(b.section)||a.id.localeCompare(b.id));
+    for(const r of c.rows) {
+      r.status=c.status;
+      r.repeated=c.rows.filter(x=>x.section===r.section).length>1;
+      r.search=fold([r.code,r.code.replace('-',''),r.title,'Section',r.section,r.id,r.instructor,r.unit,r.dept,r.b?'CRN '+r.link+' '+r.b.teachers.join(' ')+' '+r.b.subject:''].join(' '));
+    }
+  }
+  return {schedule,courses,records};
 }
-export function select(rows,{query='',college='',dept='',check='',name=''}) {
-  const normalized=fold(query).replace(/^art 1301\b/,'arts 1301').replace(/^accounting 2301\b/,'acct 2301');
-  const code=/^(?:section|id|crn) /.test(normalized)?null:normalized.match(/^([a-z]{2,8}) ?(\d{4})(?: |$)/);
-  const exact=code && (code[1]+'-'+code[2]).toUpperCase();
-  const words=normalized.slice(code ? code[0].length : 0).split(' ');
-  return rows.filter(r=>(!exact||r.code===exact)&&(!college||college===r.college)&&(!dept||dept===r.dept)&&(!name||name===r.name)&&
-    (!check || (check==='review' ? r.flags.size : check==='checked' ? r.schedule : check==='matched' ? r.match : r.flags.has(check))) &&
-    words.every(w=>r.text.includes(w)));
+export function filterRows(records,mode,q,unit,dept){
+  const query=fold(q).replace(/^art 1301/,'arts 1301').replace(/^accounting 2301/,'acct 2301');
+  const code=query.match(/^([a-z]{2,6}) ?(\d{3,4})( |$)/);
+  const exact=code&&!['id','crn'].includes(code[1])?(code[1]+'-'+code[2]).toUpperCase():'';
+  const words=(exact?query.slice(code[0].length):query).split(' ');
+  return records.filter(r=>(!unit||r.unit===unit)&&(!dept||r.dept===dept)&&
+    (!exact||r.code===exact)&&words.every(w=>r.search.includes(w))&&
+    (!mode||mode===r.why||mode===r.status||mode==='gaps'&&r.why!=='pair'||mode==='extra'&&!r.b||
+     mode==='zero'&&r.section==='00'||mode==='repeat'&&r.repeated||mode==='team'&&r.b?.teachers.length>1||
+     mode==='date'&&r.id==='80203'||mode==='missing'&&r.id&&!r.instructor));
 }
-export function exportText(rows) {
-  const lines = [['Term','Snapshot','College or unit','Department','Course','Title','Section label','Instructor in listing','Syllabus ID','Concourse','Schedule comparison','CRN','Banner instructor','Review reasons']];
-  for (const r of rows) lines.push(['Fall 2026','2026-12-26',r.college,r.dept,r.code,r.title,r.section,r.name,r.id,url(r.id),
-    r.match?'Label matched':r.schedule?'No label match':'Not checked',r.match?.[1]||'',r.match?.[2]||'',[...r.flags.keys()].map(k=>reasons[k]).join(' / ')]);
-  return lines.map(line=>line.map(value=>'"'+(/^[\s]*[=+@-]/.test(value)?"'":'')+value.replaceAll('"','""')+'"').join(',')).join('\r\n');
+export function explain(r,c) {
+  if(r.why==='parent')return 'Banner marks CRN 13187 as Parent, section 0. Concourse has 00, ID 79686, with a similar title. The labels differ and no shared key proves they are the same.';
+  if(r.id==='80203')return 'The syllabus describes hybrid teaching with a required residency on Nov 6–8. Banner shows those meeting dates. Concourse shows the full Oct 12–Dec 10 course period.';
+  if(r.why==='pair')return 'Course, section, title and primary instructor agree.'+(r.b.teachers.length>1?' Banner also names additional instructors. The Concourse listing shows the primary instructor.':' Published date ranges agree.')+(['77824','77825'].includes(r.id)?' The syllabus meeting text also gives this CRN.':'');
+  const start=r.why==='absent'?'No public Banner result for '+r.code+'.':'Banner lists '+r.code+' without section '+r.section+'.';
+  let detail={absent:'The schedule does not explain why this course is absent.',text:'Another section has the same dates and shares substantial syllabus text, including grading. A shared template could explain the overlap.',name:'Another section lists the same instructor and dates. Those details alone cannot identify a section.',other:'No other matched syllabus met the text or instructor and date tests.'}[r.why];
+  if(r.id==='78238')detail='The public title identifies a mass-registration placeholder. It may be administrative.';
+  if(r.id==='79686')detail+=' Banner lists 0 (Parent), CRN 13187. Check the parent mapping before equating 0 and 00.';
+  return start+' '+detail+(r.repeated?' '+c.rows.filter(x=>x.section===r.section).length+' syllabus IDs share this label.':'');
 }
-const $ = id=>document.getElementById(id);
-function el(tag,txt='',cls='') {
-  const item = document.createElement(tag);
-  item.textContent = txt;
-  item.className = cls;
-  return item;
+export function exportText(rows,idx){
+  const lines=[['Term','Public snapshot','Unit','Department','Code','Course result','Finding','Concourse section','Syllabus ID','Concourse title','Instructor in listing','Syllabus dates','Banner section','CRN','Banner title','Primary instructor','All Banner instructors','Meeting dates','Campus','Banner page','Subject','Other possible CRNs (unconfirmed)','Evidence','Syllabus URL','Banner search']];
+  for(const r of rows){
+    const b=r.b,c=idx.courses.get(r.code);
+    lines.push(['Fall 2026','2026-12-26',r.unit,r.dept,r.code,labels[c.status],labels[r.why],r.id?r.section:'',r.id,r.id?r.title:'',r.instructor,r.id?period(r.period):'',b?.section,b?.crn,b?.title,b?.primary,b?.teachers.join(' / '),b?meets(b):'',b?.campus,b?.page,c.bs[0]?.subject,r.related.map(x=>x.crn).join(' / '),explain(r,c),r.id?syllabus(r.id):'',banner]);
+  }
+  return lines.map(line=>line.map(x=>'"'+(/^\s*[=+@-]/.test(x)?"'":'')+String(x??'').replaceAll('"','""')+'"').join(',')).join('\r\n');
 }
-function button(txt,cls,fn,active) {
-  const b=el('button',txt,cls);
-  b.onclick=fn;
-  if (active!==undefined) b.setAttribute('aria-pressed',String(active));
-  return b;
+function evidence(r,c,idx){
+  const b=r.b;
+  const x=r.id?'<h3>'+esc(r.title)+'</h3><p>Section '+esc(r.section)+' · ID '+r.id+'</p><p>'+esc(r.instructor||'No name in the search result')+'</p><p>'+period(r.period)+' · 2026</p>'+external(syllabus(r.id),'Open syllabus'):'<h3>No exact section label</h3><p>Other labels here include '+esc(unique(c.rows.filter(x=>x.id).map(x=>x.section)).join(', '))+'</p>'+external(syllabus('79686'),'Inspect section 00');
+  const y=b?'<h3>'+esc(b.title)+'</h3><p>Section '+esc(b.section)+' · CRN '+b.crn+' · Page '+b.page+'</p><p>'+esc(b.primary||'No instructor listed')+(b.teachers.length>1?' · Also listed '+esc(b.teachers.filter(n=>n!==b.primary).join(', ')):'')+'</p><p>'+meets(b)+' · '+esc(b.campus)+'</p>':'<h3>'+(c.bs.length?'No exact section label':'No public course result')+'</h3><p>'+esc(c.bs.map(x=>x.section+' · '+x.crn).join(' / ')||'No section or CRN returned for this course code.')+'</p>';
+  const links=r.related.map(m=>{
+    const a=idx.schedule.get(m.crn);
+    return '<div class="hint"><b>Possible link · Section '+esc(a.section)+' · CRN '+m.crn+'</b><p>Same course and date range'+(m.sameName?' and instructor':'')+'. '+(m.fields.length?'Identical fields include '+m.fields.map(f=>fields[f]).join(', ')+'.':'')+'</p>'+external(syllabus(m.id),'Compare syllabus '+m.id)+'</div>';
+  }).join('');
+  const teachers=unique([r.instructor,...(b?.teachers||[])]).filter(Boolean);
+  const pivots=teachers.length?'<div class="pills"><span class="dim">Find other listings</span>'+teachers.map(n=>btn(n+' ↗','data-person="'+esc(n)+'"','')).join('')+'</div>':'';
+  return '<div class="explain">'+badge(r.why)+'<p>'+esc(explain(r,c))+'</p><div class="evidence"><article><div class="kicker">Concourse · Syllabus</div>'+x+'</article><article><div class="kicker">Banner · Public schedule</div>'+y+external(banner,'Open Banner')+'</article></div>'+pivots+links+
+    (r.why!=='pair'?'<p><b>To confirm</b> &nbsp; '+(c.bs.length?'Check the syllabus ID against the registrar’s CRN and parent section records.':'Check offering status, term dates and public visibility with the registrar.')+'</p>':'')+
+    '<p class="dim">Banner search &nbsp;·&nbsp; Fall 2026 / '+esc(c.bs[0]?.subject||r.code.split('-')[0])+' / '+r.code.split('-')[1]+' &nbsp;·&nbsp; Dates shown as MM/DD</p></div>';
 }
-function external(txt,href,cls='') {
-  const link=el('a',txt,cls);
-  Object.assign(link,{href,target:'_blank',rel:'noopener'});
-  return link;
+function mapView(rows,c){
+  const right=c.bs.slice().sort((a,b)=>a.section.localeCompare(b.section)),step=68;
+  const anchor=r=>r.link||r.related[0]?.crn;
+  const rank=r=>anchor(r)?right.findIndex(b=>b.crn===anchor(r)):right.length;
+  const left=rows.filter(r=>r.id).sort((a,b)=>rank(a)-rank(b)||Number(!!b.link)-Number(!!a.link));
+  const height=58+Math.max(left.length,right.length)*step;
+  const y1=i=>64+i*step;
+  const pos=right.map(b=>left.findIndex(r=>anchor(r)===b.crn));
+  const y2=i=>pos.every(x=>x>=0)?y1(pos[i]):y1(i);
+  let lines='',nodes='';
+  const label=(x,y,text,size=13,color='#182744',weight=500)=>'<text x="'+x+'" y="'+y+'" font-size="'+size+'" font-weight="'+weight+'" fill="'+color+'">'+esc(text)+'</text>';
+  const clip=(v,n)=>v.length>n?v.slice(0,n-1)+'…':v;
+  function node(x,y,r,top,bottom,tag,color,light,key){
+    const title=esc('Section '+r.section+' · '+top+' · '+bottom);
+    return '<g class="node" data-key="'+key+'" role="button" tabindex="0" aria-label="'+title+'" transform="translate('+x+' '+(y-27)+')"><title>'+title+'</title><rect width="353" height="54" rx="10" fill="white" stroke="#cdd7e4"/><rect x="10" y="9" width="57" height="36" rx="7" fill="'+light+'"/><text text-anchor="middle" x="38" y="32" fill="'+color+'" font-weight="700" font-size="15">'+esc(r.section)+'</text>'+label(80,22,clip(top,24),14,'#112242',650)+label(80,40,clip(bottom,41),12,'#51657e')+label(289,21,tag,11,color,700)+'</g>';
+  }
+  left.forEach((r,i)=>{
+    const y=y1(i);
+    const edges=r.link?[r.link]:r.related.map(l=>l.crn);
+    for(const id of edges){
+      const target=y2(right.findIndex(x=>x.crn===id));
+      if(edges.length===1)lines+='<circle cx="377" cy="'+y+'" r="4" fill="'+(r.link?'#149584':'#ca7d24')+'"/><circle cx="703" cy="'+target+'" r="4" fill="'+(r.link?'#149584':'#ca7d24')+'"/>';
+      lines+='<path data-from="'+r.id+'" data-to="'+id+'" class="edge '+(r.link?'':'guess')+'" d="M377 '+y+' C535 '+y+' 545 '+target+' 703 '+target+'"/>';
+    }
+    if(!edges.length)lines+='<path d="M377 '+y+' h46" stroke="#d04a6c" stroke-width="1.6"/><circle cx="423" cy="'+y+'" r="4" fill="#c43256"/>'+label(437,y+4,'No public match',12,'#a12245',650);
+    nodes+=node(24,y,r,r.instructor||'No name shown','ID '+r.id+'   ·   '+period(r.period),r.link?'Exact':edges.length?(r.why==='text'?r.related[0].fields.length+' fields':'Name'):'Gap',r.link?'#036d63':edges.length?'#9b5802':'#bb274e',r.link?'#dcf7f1':edges.length?'#fff2da':'#ffecf1','s'+r.id);
+  });
+  right.forEach((b,i)=>{nodes+=node(703,y2(i),b,b.primary||'Parent section','CRN '+b.crn+'   ·   '+b.campus+'   ·   p. '+b.page,b.crn==='13187'?'Gap':'','#3349be','#e9edff','b'+b.crn)});
+  if(!right.length)nodes+=label(712,68,'No public schedule rows for this course',16,'#a12245',600);
+  return '<div class="legend"><b>Section relationships</b><small>Solid green = exact &nbsp; · &nbsp; Dashed amber = possible &nbsp; · &nbsp; Red = no link</small></div><div class="graph"><svg font-family="Arial" viewBox="0 0 1080 '+height+'" aria-label="Concourse syllabi linked to Banner registration numbers">'+label(24,18,'CONCOURSE     /     '+left.length+' SYLLABI SHOWN',12,'#53647c',700)+label(703,18,'BANNER     /     '+right.length+' SCHEDULE ROWS',12,'#53647c',700)+lines+nodes+'</svg></div><div class="guide">Select a record to inspect the evidence. The right side always shows the full course schedule.</div>';
 }
-function showData(data) {
-  const {rows,courses,names,sections}=indexData(data);
-  const stats=(n,label)=>fmt(n)+' '+label+(n===1?'':'s');
-  const size=8;
-  let filtered, groups, page=0, current, exactName='';
-  const q=$('q'),college=$('college'),dept=$('dept'),check=$('check');
-  $('stats').textContent=[stats(unique(rows.map(r=>r.dept)).length,'department'),stats(courses.size,'course code'),stats(rows.length,'public syllabus listing')].join('  ·  ');
-  const options=(node,title,values)=>node.replaceChildren(new Option(title,''),...unique(values).map(v=>new Option(v,v)));
-  options(college,'All colleges & units',rows.map(r=>r.college));
-  const departments=()=>options(dept,'All departments',rows.filter(r=>!college.value||r.college===college.value).map(r=>r.dept));
+function compareView(rows){
+  return '<div class="scroll"><table><thead><tr><th>Concourse · Syllabus</th><th>Banner · Schedule</th><th>Finding</th><th>Evidence</th></tr></thead><tbody>'+
+    rows.map((r,i)=>'<tr data-i="'+i+'"><td>'+(r.id?'<b>Section '+esc(r.section)+'</b> &nbsp; '+esc(r.instructor||'Name not listed')+'<small>ID '+r.id+' · '+period(r.period)+'</small>':'No exact label')+'</td><td>'+(r.b?'<b>Section '+esc(r.section)+'</b> &nbsp; '+esc(r.b.primary||'Parent')+'<small>CRN '+r.link+' · '+meets(r.b)+'</small>':r.why==='absent'?'Course not listed':'Section not listed')+'</td><td>'+badge(r.why)+(r.repeated?'<small>Repeated label</small>':r.id==='80203'?'<small>Residency dates</small>':r.b?.teachers.length>1?'<small>Additional instructor</small>':'')+'</td><td>'+btn('Details ↗','data-open="'+i+'"')+'</td></tr>').join('')+'</tbody></table></div>';
+}
+function showData(data){
+  const idx=indexData(data),{records,courses}=idx;
+  const q=$('q'),mode=$('mode'),dept=$('dept'),unit=$('unit'),work=$('work');
+  const options=(node,title,values)=>node.replaceChildren(new Option(title,''),...unique(values).sort().map(v=>new Option(v,v)));
+  options(unit,'All colleges',records.map(r=>r.unit));
+  const departments=()=>options(dept,'All departments',records.filter(r=>!unit.value||r.unit===unit.value).map(r=>r.dept));
   departments();
-  check.add(new Option('All records',''));
-  for (const [k,v] of Object.entries({review:'Flagged for review',...reasons,checked:'Schedule checked',matched:'Schedule matched'})) {
-    check.add(new Option(v+' ('+fmt(select(rows,{check:k}).length)+')',k));
+  const filters={'':'All findings',same:'Same sections',partial:'Different sections',absent:'Concourse-only courses',gaps:'All unpaired rows',extra:'Concourse only · 1,011',parent:'Banner only · 1',text:'Shared text · 530',name:'Name & dates · 15',other:'No clear link · 163',pair:'Exact sections · 1,761',team:'Other instructors · 56',date:'Residency dates · 1',zero:'Section 00 · 331',repeat:'Repeated labels · 105',missing:'No name shown · 366'};
+  for(const [key,text] of Object.entries(filters))mode.add(new Option(text,key));
+  let view='map',selected='ARTS-1301',page=0,rows=[],keys=[],subset=[],size=14;
+  function inspect(r){
+    $('caption').textContent=r.code+'   /   Section '+r.section;
+    $('evidence').innerHTML=evidence(r,courses.get(r.code),idx);
+    for(const button of $('evidence').querySelectorAll('[data-person]'))button.onclick=()=>{
+      $('inspect').close();clear();q.value=button.dataset.person;refresh();
+    };
+    $('inspect').showModal();
+    $('inspect').scrollTop=0;
   }
-  for(const s of data.publicSearches) {
-    $('coverage').append(button(s.code+' · '+courses.get(s.code).length+' syllabi / '+s.results.length+' schedule rows →','light',()=>{
-      $('about').close();pivot({query:s.code});
-    }));
+  function choose(code){
+    selected=code;page=Math.floor(keys.indexOf(code)/size);
+    view='compare';draw();work.scrollIntoView({block:'nearest'});
   }
-  function pivot({query='',unit='',department='',name='',id=''}={}) {
-    q.value=query||name;
-    exactName=name;
-    college.value=unit;
-    departments();
-    dept.value=department;
-    check.value='';
-    refresh(id);
-    $('result').scrollIntoView({block:'nearest'});
-  }
-  function refresh(id='') {
-    filtered=select(rows,{query:q.value,college:college.value,dept:dept.value,check:check.value,name:exactName});
-    groups=[...group(filtered,r=>r.code)].sort(([a],[b])=>a.localeCompare(b));
-    current=filtered.find(r=>r.id===id)||groups[0]?.[1][0];
-    page=Math.max(0,Math.floor(groups.findIndex(([code])=>code===current?.code)/size));
-    const flagged=filtered.filter(r=>r.flags.size).length;
-    $('result').textContent=stats(groups.length,'code')+' · '+stats(filtered.length,'listing')+' · '+fmt(flagged)+' flagged'+(exactName?' · Exact name':'');
-    $('csv').disabled=!current;
-    $('empty').hidden=!!current;
-    $('panes').hidden=!current;
-    if (current) {
-      draw();
-      const selected=$('courses').querySelector('[aria-pressed=true]');
-      $('courses').scrollTop=selected.getBoundingClientRect().top-$('courses').getBoundingClientRect().top+$('courses').scrollTop-62;
-    }
-  }
-  function rail() {
-    $('pages').textContent=(page+1)+' / '+Math.ceil(groups.length/size);
-    $('prev').disabled=!page;
-    $('next').disabled=(page+1)*size>=groups.length;
-    const scroll=$('courses').scrollTop;
-    $('courses').replaceChildren();
-    for (const [code,list] of groups.slice(page*size,page*size+size)) {
-      const b=button('','pick',()=>{
-        current=list[0];draw();
-        $('graph').focus({preventScroll:true});
-        $('graph').scrollIntoView({block:'nearest'});
-      },current.code===code);
-      const row=el('div','','flex');
-      const n=list.filter(r=>r.flags.size).length;
-      row.append(el('b',code),el('span',n?n+' flagged':stats(list.length,'listing'),n?'tag':'muted'));
-      b.append(row,el('span',list[0].title,'title'));
-      $('courses').append(b);
-    }
-    $('courses').scrollTop=scroll;
-  }
-  function draw() {
-    rail();
-    const r=current, tree=$('tree'), all=courses.get(r.code);
-    const list=filtered.filter(x=>x.code===r.code).sort((a,b)=>a.section.localeCompare(b.section)||a.id.localeCompare(b.id));
-    $('scope').textContent=list.length+' of '+all.length+' listings';
-    const path=el('div','','path'), root=el('div','','root');
-    path.append(button(r.college,'',()=>pivot({unit:r.college,id:r.id})),el('span','›'),
-      button(r.dept,'',()=>pivot({unit:r.college,department:r.dept,id:r.id})));
-    root.append(button(r.code+' · Show all ↗','',()=>pivot({query:r.code,id:r.id})),el('h3',r.title),
-      el('small',r.schedule?stats(all.length,'syllabus record')+' · '+stats(r.schedule.results.length,'public schedule result'):'Public schedule not checked'));
-    tree.replaceChildren(path,root);
-    for (const item of list) {
-      const branch=el('div','','branch');
-      const choice=button('','choice',()=>{
-        current=item;
-        for (const b of tree.querySelectorAll('.choice')) b.setAttribute('aria-pressed',String(b===choice));
-        path.firstChild.textContent=item.college;
-        path.lastChild.textContent=item.dept;
-        path.firstChild.onclick=()=>pivot({unit:item.college,id:item.id});
-        path.lastChild.onclick=()=>pivot({unit:item.college,department:item.dept,id:item.id});
-        root.querySelector('h3').textContent=item.title;
-        root.firstChild.onclick=()=>pivot({query:item.code,id:item.id});
-        details(item);
-        if (matchMedia('(max-width:1080px)').matches) $('record').focus();
-      },r===item);
-      const line=el('div','','flex');
-      line.append(el('b','Section '+item.section));
-      if(item.flags.size) line.append(el('span',stats(item.flags.size,'flag'),'tag'));
-      choice.append(line,el('small','ID '+ item.id+(item.match?' · CRN '+item.match[1]:'')));
-      const who=el('div','','who');
-      if(item.name) who.append(button(item.name,'name',()=>pivot({name:item.name,id:item.id})),el('small',stats(names.get(item.name).length,'listing')+' by name ↗'));
-      else who.append(el('span','No name shown','muted'));
-      branch.append(choice,who);
-      tree.append(branch);
-    }
-    tree.scrollTop=0;
-    const active=tree.querySelector('[aria-pressed=true]');
-    if(active.getBoundingClientRect().bottom>tree.getBoundingClientRect().bottom) tree.scrollTop=active.getBoundingClientRect().top-tree.getBoundingClientRect().top-12;
-    details(r);
-  }
-  function details(r) {
-    const panel=$('record'), detail=el('div','','detail'),head=el('div','','flex pad');
-    head.append(el('h2','Record details'),el('span','ID '+r.id));
-    detail.append(el('div',r.code+'  /  Section '+r.section,'label'),el('h2',r.title),el('p',r.name||'No instructor in search listing'),
-      external('Open syllabus ↗',url(r.id),'button'));
-    const box=el('div','','box');
-    box.append(el('b','Public Banner search'));
-    if (r.schedule) {
-      const s=r.schedule;
-      box.append(el('p','Fall 2026 · '+s.subject+' '+s.number+' · '+s.results.length+' results'));
-      if(r.match) box.append(el('p','Section '+r.match[0]+' · CRN '+r.match[1]+' · '+r.match[2]));
-      else box.append(el('p','Returned sections '+s.results.map(x=>x[0]).join(', ')+'.'));
-      box.append(external('Repeat search ↗','https://infosysss.lamar.edu/StudentRegistrationSsb/ssb/term/termSelection?mode=search','link'));
-    } else box.append(el('p','Not checked for this course.'));
-    detail.append(box,el('h3',r.flags.size?'Review flags':'No flags in the checks run'));
-    for(const [k,message] of r.flags) {
-      const card=el('div','','box warn');
-      card.append(el('b',reasons[k]),el('p',message));
-      if(k==='repeated') for(const peer of sections.get(r.code+' '+r.section)) {
-        if(peer!==r) card.append(button('Compare ID '+peer.id+' →','link',()=>pivot({query:r.code,id:peer.id})));
+  function draw(){
+    const pos=keys.indexOf(selected);
+    $('list').textContent=keys.length===courses.size?'All courses':'Course list';
+    $('total').textContent=fmt(keys.length)+' course'+(keys.length===1?'':'s')+'   ·   '+fmt(rows.length)+' comparison rows';
+    $('export').disabled=!rows.length;
+    for(const id of ['map','list','compare']) $(id).setAttribute('aria-pressed',String(id===view));
+    for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b.dataset.filter===mode.value));
+    if(!rows.length){work.innerHTML='<p id="empty">No matching records. Try another search or reset the filters.</p>';return}
+    if(view==='list'){
+      work.innerHTML='<div class="scroll"><table><thead><tr><th>Course</th><th>Department</th><th>Syllabi</th><th>Banner</th><th>Section lists</th><th>Unpaired</th></tr></thead><tbody>'+
+      keys.slice(page*size,page*size+size).map(code=>{
+        const c=courses.get(code);
+        return '<tr data-code="'+esc(code)+'"><td>'+btn(code,'data-course="'+esc(code)+'"')+'<small>'+esc(c.title)+'</small></td><td>'+esc(c.dept)+'</td><td>'+c.count+'</td><td>'+c.bs.length+'</td><td>'+badge(c.status)+'</td><td>'+c.gaps+'</td></tr>';
+      }).join('')+'</tbody></table></div><div class="pager"><button id="prev" '+(page===0?'disabled':'')+'>← Previous</button><span>Full course counts · '+(page+1)+' / '+Math.ceil(keys.length/size)+'</span><button id="next" '+((page+1)*size>=keys.length?'disabled':'')+'>Next →</button></div>';
+      for(const row of work.querySelectorAll('[data-code]'))row.onclick=()=>choose(row.dataset.code);
+    }else{
+      const c=courses.get(selected);
+      subset=rows.filter(r=>r.code===selected);
+      const np=c.rows.filter(r=>r.why==='pair').length;
+      const rest=c.rows.filter(r=>!r.b),overlap=rest.filter(r=>r.why==='text').length;
+      const why=!c.bs.length?'No public Banner rows. Check offering status and visibility.':
+        !c.gaps?'Every section label appears in both sources.':
+        np+' exact '+(np===1?'match':'matches')+' · '+rest.length+' unpaired '+(rest.length===1?'syllabus':'syllabi')+
+        (c.bs.length>np?' · 1 unpaired Banner row':'')+(overlap?' · '+overlap+' with shared text':'');
+      work.innerHTML='<div class="courseHead"><div><div class="trail">'+btn(c.unit,'id="selectUnit"')+' › '+btn(c.dept,'id="selectDept"')+'</div><h2><span>'+esc(selected)+'</span>'+esc(c.title)+'</h2><p class="subline">'+esc(why)+'</p></div><div class="actions">'+(subset.length<c.rows.length?btn('Show full course','id="full"','simple'):'')+btn('←','id="prev" aria-label="Previous course" '+(pos===0?'disabled':''),'')+'<span class="dim">'+(pos+1)+' / '+fmt(keys.length)+'</span>'+btn('→','id="next" aria-label="Next course" '+(pos===keys.length-1?'disabled':''),'')+'</div></div>'+
+        (view==='map'?mapView(subset,c):'<div class="legend"><b>'+c.count+' syllabi · '+c.bs.length+' Banner rows · '+c.gaps+' unpaired</b><small>'+subset.length+' rows shown · Select a row for the source evidence</small></div>'+compareView(subset));
+      $('selectUnit').onclick=()=>{clear();unit.value=c.unit;departments();refresh()};
+      $('selectDept').onclick=()=>{clear();dept.value=c.dept;refresh()};
+      if($('full'))$('full').onclick=()=>{clear();q.value=selected;refresh(view)};
+      for(const tr of work.querySelectorAll('[data-i]'))tr.onclick=()=>inspect(subset[+tr.dataset.i]);
+      for(const n of work.querySelectorAll('.node')){
+        const key=n.dataset.key,id=key.slice(1),left=key[0]==='s';
+        n.onclick=()=>inspect(c.rows.find(r=>left?r.id===id:r.link===id));
+        n.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();n.onclick()}};
+        n.onmouseenter=n.onfocus=()=>{
+          for(const path of work.querySelectorAll('.edge')){
+            const on=(left?path.dataset.from:path.dataset.to)===id;
+            path.classList.toggle('active',on);path.classList.toggle('dimmed',!on);
+          }
+        };
+        n.onmouseleave=n.onblur=()=>{for(const path of work.querySelectorAll('.edge'))path.classList.remove('active','dimmed')};
       }
-      if(k==='title') card.append(el('p',unique(sections.get(r.code+' '+r.section).map(x=>x.title)).join(' / ')));
-      detail.append(card);
     }
-    detail.append(button('How were these checked?','link',()=>$('about').showModal()));
-    panel.replaceChildren(head,detail);
+    for(const [id,delta] of [['prev',-1],['next',1]])$(id).onclick=()=>{
+      if(view==='list'){page+=delta;selected=keys[page*size];work.scrollIntoView({block:'start'})}
+      else {selected=keys[pos+delta];page=Math.floor((pos+delta)/size)}
+      draw();
+    };
   }
-  $('gaps').onclick=()=>{
-    q.value=exactName=college.value='';
-    departments();
-    check.value='unmatched';
-    refresh();
+  function refresh(target='list',preferred=''){
+    rows=filterRows(records,mode.value,q.value,unit.value,dept.value);
+    keys=unique(rows.map(r=>r.code)).sort();
+    selected=keys.includes(preferred)?preferred:keys[0];
+    view=keys.length===1&&target==='list'?'compare':target;
+    page=Math.max(0,Math.floor(keys.indexOf(selected)/size));draw();
+  }
+  function clear(){q.value=mode.value=unit.value='';departments()}
+  q.oninput=()=>refresh();
+  unit.onchange=()=>{departments();refresh()};
+  dept.onchange=mode.onchange=()=>refresh();
+  $('reset').onclick=()=>{clear();refresh('map','ARTS-1301')};
+  for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{const same=mode.value===b.dataset.filter;clear();if(!same)mode.value=b.dataset.filter;refresh()};
+  for(const id of ['list','compare','map'])$(id).onclick=()=>{view=id;draw()};
+  $('done').onclick=()=>$('inspect').close();
+  $('export').onclick=()=>{
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob(['\uFEFF',exportText(rows,idx)],{type:'text/csv;charset=utf-8'}));
+    link.download='Lamar-Fall-2026-comparison.csv';link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),20000);
   };
-  $('reset').onclick=()=>pivot({id:'77741'});
-  q.oninput=()=>{exactName='';refresh()};
-  college.onchange=()=>{departments();refresh()};
-  dept.onchange=check.onchange=()=>refresh();
-  for(const [id,delta] of [['prev',-1],['next',1]]) $(id).onclick=()=>{
-    page+=delta; current=groups[page*size][1][0]; draw(); $('courses').scrollTop=0;
-  };
-  $('csv').onclick=()=>{
-    const a=el('a');
-    a.href=URL.createObjectURL(new Blob(['\uFEFF',exportText(filtered)],{type:'text/csv;charset=utf-8'}));
-    a.download='lamar-fall-2026.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-  };
-  $('gaps').textContent='Review '+select(rows,{check:'unmatched'}).length+' unmatched listings →';
-  $('workspace').hidden=false;
-  refresh('77741');
+  $('app').hidden=false;$('loading').hidden=true;
+  refresh('map','ARTS-1301');
 }
-if (typeof document!=='undefined') {
-  $('sources').onclick=()=>$('about').showModal();
-  $('close').onclick=()=>$('about').close();
-  fetch('/studio-lamar-f26.json').then(r=>{if(!r.ok)throw Error('Index unavailable');return r.json()})
-    .then(showData).catch(()=>{$('workspace').hidden=true;$('stats').textContent='The course index could not load. Refresh or open Sources & coverage.'});
+if (typeof document!=='undefined'){
+  $('sources').onclick=()=>$('method').showModal();
+  $('close').onclick=()=>$('method').close();
+  fetch('/studio-lamar-f26.json').then(r=>{if(!r.ok)throw Error('Data unavailable');return r.json()})
+    .then(showData).catch(()=>{$('app').hidden=true;$('loading').hidden=false;$('loading').textContent='Could not open the snapshot. Refresh to retry.'});
 }
