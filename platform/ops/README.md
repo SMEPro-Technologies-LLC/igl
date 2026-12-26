@@ -20,7 +20,7 @@ Finix, on the SMEPro Technologies merchant, is the billing system of record for 
 
 ## Marketing agents
 
-One agent per application (`src/marketing.js`), run on the hour for one application at a time (`[triggers]` in `wrangler.toml`) and on demand from the Marketing tab. A run audits the application's live site (title, description, canonical, Open Graph, Twitter card, JSON-LD, H1, indexability, visible text, robots.txt, sitemap.xml, llms.txt) and scores it with the fix for each finding; drafts posts for the channels Postiz has connected, grounded in the page it just read and the application's own numbers, into a queue; records an insight in plain sentences; and, with a search key, sources prospects for the application's market. Nothing is posted by the agent: a person approves a draft on the console, chooses the channel and time, and that approval schedules it in Postiz. Leads carry a status an operator changes. Secrets: `POSTIZ_API_KEY` (scheduling), `ANTHROPIC_API_KEY` (drafting), `BRAVE_API_KEY` (lead sourcing); each is reported as off when missing and the rest of the run still happens.
+One agent per application (`src/marketing.js`), run at minute 17 UTC for one application each hour by the `OPS_CLOCK` Durable Object and on demand from the Marketing tab. A run audits the application's live site (title, description, canonical, Open Graph, Twitter card, JSON-LD, H1, indexability, visible text, robots.txt, sitemap.xml, llms.txt) and scores it with the fix for each finding; drafts posts for the channels Postiz has connected, grounded in the page it just read and the application's own numbers, into a queue; records an insight in plain sentences; and, with a search key, sources prospects for the application's market. Nothing is posted by the agent: a person approves a draft on the console, chooses the channel and time, and that approval schedules it in Postiz. Leads carry a status an operator changes. Secrets: `POSTIZ_API_KEY` (scheduling), `ANTHROPIC_API_KEY` (drafting), `BRAVE_API_KEY` (lead sourcing); each is reported as off when missing and the rest of the run still happens.
 
 Local test fixtures in `test/fixtures/` carry the production table shapes of the bound stores (DDL copied from `sqlite_master`) with a few rows, so `npm test` runs the adapters' real SQL.
 
@@ -66,3 +66,9 @@ npm run dev   # http://127.0.0.1:8805 with Access disabled
 | Health | none | `GET` on each host | none |
 | Mentions | none (public endpoints) | Hacker News, Reddit, GitHub search | none |
 | npm | `NPM_PACKAGE` var | download counts | none |
+
+### Hourly operations
+
+The deploy workflow checks `GET /healthz` to initialize the singleton alarm. Repeat checks never move an existing alarm. On first installation or after a missed alarm the latest due hour runs once. Older hours are skipped to avoid a burst of work. The clock records its claim and arms the next UTC slot before calling the existing agent. A failed or interrupted run is not replayed automatically because it may already have drafted content or sourced leads.
+
+Check `schedule.next`, `schedule.lastSlot` and `schedule.result` in the health response. The Marketing tab has the detailed run report. For a failed run, inspect drafts and leads before starting a manual run. A partial result can mean optional integrations were unavailable. This schedule never approves or publishes drafts.
