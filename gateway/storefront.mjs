@@ -6,7 +6,7 @@ import {E,json,readJson,uuid} from "../platform/api/src/lib/http.js";
 import worker from "../platform/api/src/index.js";
 import {requireAccess} from "../platform/ops/src/access.js";
 import {createBuyer,tokenizeBuyerCard,subscribeBuyer,getSubscription,cancelSubscription,
-  getTransfer,getTransferReversals,buyerSubscriptions,buyerTransfers,FinixError} from "../platform/ops/src/finix.js";
+  getTransfer,getTransferReversals,buyerSubscriptions,buyerTransfers,FinixError,getIdentity} from "../platform/ops/src/finix.js";
 import {provider,secret} from "./finix.mjs";
 
 const actor=identityId=>({actor:{identityId,organizationId:null,roleIds:[]}});
@@ -109,7 +109,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
        !/^TK[a-zA-Z0-9_-]{5,120}$/.test(b.token))throw E.unprocessable("Confirm the current price and recurring terms");
     if(row.state!=="signup")throw E.conflict("Check the existing subscription before trying again.");
     const tenant=row.tenant_id;
-    const buyer=await provider(()=>createBuyer(client,email));
+    const buyer=await provider(()=>createBuyer(client,email,edgeTest));
     if(!/^ID[a-zA-Z0-9]+$/.test(buyer.id))throw mismatch();
     const card=await provider(()=>tokenizeBuyerCard(client,buyer.id,b.token));
     if(!/^PI[a-zA-Z0-9]+$/.test(card.id)||card.identity!==buyer.id||card.application!==application||
@@ -131,7 +131,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         ...(single?{total_billing_intervals:1}:{}),
         buyer_details:{identity_id:buyer.id,instrument_id:card.id},
         subscription_details:{collection_method:"BILL_AUTOMATICALLY",send_receipt:false,send_invoice:false},
-        nickname:"ID-ME.AI "+plan.id,tags:{app:"idme",tier:plan.id,customer:tenant}
+        nickname:edgeTest?"IDME Developer":"ID-ME.AI "+plan.id,tags:{app:"idme",tier:plan.id,customer:tenant}
       });
       const anchor=Date.parse(s.first_charge_at);
       if(!/^subscription_[a-zA-Z0-9_-]+$/.test(s.id)||!bound(s,{...row,buyer:buyer.id,instrument:card.id},plan)||
@@ -144,7 +144,9 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         const fields=["total_billing_intervals","billing_interval","buyer_details","subscription_details","instrument_id","identity_id","linked_to","merchant","nickname","tags","permission","unauthorized","email","first_name","last_name","phone","address","country","zip","amount","currency","processing_enabled"];
         const hints=fields.filter(f=>error.message.toLowerCase().includes(f));
         const code=/^[A-Z][A-Z_]{2,64}$/.test(error.code)?error.code:"";
-        throw E.conflict(["Sandbox subscription request failed (HTTP "+error.status+").",code,...hints].filter(Boolean).join(" "));
+        const diagnostic=error.status===422?error.message.replace(/^Finix POST \/subscriptions: /,"")
+          .replace(/[^a-zA-Z0-9_., -]+/g," ").replace(/\b\w{16,}\b|\d{5,}/g,"[redacted]").slice(0,180):"";
+        throw E.conflict(["Sandbox subscription request failed (HTTP "+error.status+").",code,diagnostic||hints.join(" ")].filter(Boolean).join(" "));
       }
       if(!(error instanceof FinixError)&&error.status===409)throw error;
       return provider(()=>{throw error;});
@@ -174,7 +176,14 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     }
     const elapsed=Date.now()-row.consent_at;
     if(elapsed<300000||elapsed>7200000)return {message:"No subscription or transfer found. Checkout remains on hold."};
-    const previous=await get("SELECT 1 AS used FROM commercial_store_recovery WHERE tenant_id=?",row.tenant_id);
+    const previous=await get("SELECT created_at FROM commercial_store_recovery WHERE tenant_id=?",row.tenant_id);
+    if(previous){
+      const buyer=await provider(()=>getIdentity(client,row.buyer));
+      if(buyer.id===row.buyer&&buyer.entity?.email===tester&&buyer.entity.first_name&&buyer.entity.last_name&&
+         Date.parse(buyer.updated_at)>previous.created_at&&Date.parse(buyer.updated_at)<=Date.now()){
+        return {message:"Buyer profile corrected. Finix confirms no subscription or transfer.",resume:true,previous:previous.created_at};
+      }
+    }
     return previous?{message:"No subscription or transfer found. Review the sandbox API settings."}:
       {message:"Finix reports no subscription or transfer for this buyer.",resume:true};
   }
@@ -276,9 +285,13 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       const account=await get("SELECT state FROM commercial_accounts WHERE tenant_id=?",tenant);
       if(edgeTest&&b.action==="resume"){
         if(account.state!=="active"||b.consent!==true||b.amountMinor!==9900||b.testCycles!==1||
-           b.termsUrl!==terms||!(await review(row,plan))?.resume)throw mismatch();
+           b.termsUrl!==terms)throw mismatch();
+        const approval=await review(row,plan);
+        if(!approval?.resume)throw mismatch();
         await tx(async()=>{
-          const claim=await run("INSERT OR IGNORE INTO commercial_store_recovery(tenant_id,created_at) VALUES(?,?)",tenant,Date.now());
+          const claim=approval.previous?
+            await run("UPDATE commercial_store_recovery SET created_at=? WHERE tenant_id=? AND created_at=?",Date.now(),tenant,approval.previous):
+            await run("INSERT OR IGNORE INTO commercial_store_recovery(tenant_id,created_at) VALUES(?,?)",tenant,Date.now());
           if(claim.changes!==1)throw mismatch();
           const moved=await run("UPDATE commercial_store SET state='creating' WHERE tenant_id=? AND state='review' AND subscription_id IS NULL",tenant);
           if(moved.changes!==1)throw mismatch();

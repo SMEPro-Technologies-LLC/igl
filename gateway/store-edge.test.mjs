@@ -45,6 +45,7 @@ globalThis.fetch=async(url,opts)=>{
   assert.equal(opts.method,"GET");lookup++;return Response.json(registeredResponse);
  }
  if(path==="/webhooks"){hookCount++;return Response.json({id:"WHfixture",application:"APfixture",enabled:true,secret_signing_key:"fixture",...body});}
+ if(path==="/identities/IDfixture")return Response.json({id:"IDfixture",entity:{email:env.IGL_STORE_TEST_EMAIL,first_name:"Test",last_name:"Buyer"},updated_at:new Date(Date.now()-60000).toISOString()});
  if(path==="/identities")return Response.json({id:"IDfixture"});
  if(path==="/payment_instruments")return Response.json({type:"PAYMENT_CARD",identity:"IDfixture",id:"PIfixture",enabled:true,application:"APfixture"});
  if((path==="/transfers"||path==="/subscriptions")&&!opts.method){
@@ -101,6 +102,9 @@ blockedLedger=null;
 assert.equal((await call("status")).review.resume,true);
 await call("resume",{...resume,amountMinor:1},409);
 assert.equal(posts,0);
+db.prepare("INSERT INTO commercial_store_recovery SELECT tenant_id,? FROM commercial_store").run(Date.now());
+await call("resume",resume,409);
+db.prepare("UPDATE commercial_store_recovery SET created_at=?").run(Date.now()-90000);
 assert.equal((await call("resume",resume)).state,"pending");
 await call("resume",resume,409);
 await call("subscribe",order,409);
