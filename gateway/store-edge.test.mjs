@@ -34,7 +34,7 @@ const origin="https://igl-store-acceptance.morning-cake-9876.workers.dev";
 let s,hookCount=0,posts=0,transfer,lookup=0;
 const registered={id:"WHfixture",application:"APfixture",url:origin+"/v1/store/finix",enabled:true,
   secret_signing_key:null,enabled_events:[{entity:"transfer",types:["updated","created"]}]};
-let registeredResponse=registered;
+let registeredResponse=registered,blockedLedger="subscriptions";
 globalThis.fetch=async(url,opts)=>{
  const u=new URL(url),path=u.pathname;
  if(u.hostname==="github.com")return Response.json({access_token:"fixture",scope:""});
@@ -47,7 +47,14 @@ globalThis.fetch=async(url,opts)=>{
  if(path==="/webhooks"){hookCount++;return Response.json({id:"WHfixture",application:"APfixture",enabled:true,secret_signing_key:"fixture",...body});}
  if(path==="/identities")return Response.json({id:"IDfixture"});
  if(path==="/payment_instruments")return Response.json({type:"PAYMENT_CARD",identity:"IDfixture",id:"PIfixture",enabled:true,application:"APfixture"});
+ if((path==="/transfers"||path==="/subscriptions")&&!opts.method){
+  assert.equal(u.searchParams.get("buyer_identity_id"),"IDfixture");
+  const key=path.slice(1);
+  if(blockedLedger==="permission")return Response.json({}, {status:403});
+  return Response.json({_embedded:{[key]:blockedLedger===key?[{id:"existing"}]:[]}});
+ }
  if(path==="/subscriptions"){
+  if(blockedLedger)return Response.json({}, {status:403});
   assert.equal(body.total_billing_intervals,1);assert.equal(body.amount,9900);posts++;
   const now=new Date().toISOString();
   transfer={id:"TRfixture",merchant:"MUfixture",application:"APfixture",amount:9900,currency:"USD",source:"PIfixture",type:"DEBIT",state:"SUCCEEDED",created_at:now,tags:{subscription_id:"subscription_fixture"}};
@@ -77,7 +84,23 @@ assert.equal((await call("status")).state,"new");
 const first=await call("signup",{planId:"developer",organization:"Acceptance fixture"});
 await call("workspace",{},403);
 const order={token:"TKfixture",amountMinor:9900,consent:true,testCycles:1,planId:"developer",termsUrl:first.termsUrl};
-assert.equal((await call("subscribe",order)).state,"pending");
+// Simulate an unresolved order without creating a second test buyer.
+const resume={...order};delete resume.token;delete resume.planId;
+await call("resume",resume,409);
+await call("subscribe",order,409);
+assert.ok(!(await call("status")).review.resume);
+db.prepare("UPDATE commercial_store SET consent_at=?").run(Date.now()-360000);
+for(const why of ["permission","subscriptions","transfers"]){
+  blockedLedger=why;
+  assert.ok(!(await call("status")).review.resume);
+  await call("resume",resume,409);
+}
+blockedLedger=null;
+assert.equal((await call("status")).review.resume,true);
+await call("resume",{...resume,amountMinor:1},409);
+assert.equal(posts,0);
+assert.equal((await call("resume",resume)).state,"pending");
+await call("resume",resume,409);
 await call("subscribe",order,409);
 assert.equal(hookCount,1);assert.equal(posts,1);
 const raw=JSON.stringify({entity:"transfer",_embedded:{transfers:[{id:"TRfixture"}]}});

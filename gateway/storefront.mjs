@@ -6,7 +6,7 @@ import {E,json,readJson,uuid} from "../platform/api/src/lib/http.js";
 import worker from "../platform/api/src/index.js";
 import {requireAccess} from "../platform/ops/src/access.js";
 import {createBuyer,tokenizeBuyerCard,subscribeBuyer,getSubscription,cancelSubscription,
-  getTransfer,getTransferReversals} from "../platform/ops/src/finix.js";
+  getTransfer,getTransferReversals,buyerSubscriptions,buyerTransfers,FinixError} from "../platform/ops/src/finix.js";
 import {provider,secret} from "./finix.mjs";
 
 const actor=identityId=>({actor:{identityId,organizationId:null,roleIds:[]}});
@@ -108,22 +108,54 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       if(changed.changes!==1)throw mismatch();
       await audit(actor(row.person_id),tenant,"recurring_consent",{type:"tenant",id:tenant},{plan,terms});
     });
+    await schedule(tenant,plan,buyer,card,row);
+  }
+
+  async function schedule(tenant,plan,buyer,card,row){
     try{
-      const s=await provider(()=>subscribeBuyer(client,{
+      const s=await subscribeBuyer(client,{
         amount:plan.amountMinor,currency:plan.currency,billing_interval:"MONTHLY",linked_type:"MERCHANT",linked_to:merchant,
         ...(single?{total_billing_intervals:1}:{}),
         buyer_details:{identity_id:buyer.id,instrument_id:card.id},
         subscription_details:{collection_method:"BILL_AUTOMATICALLY",send_receipt:false,send_invoice:false},
         nickname:"ID-ME.AI "+plan.id,tags:{app:"idme",tier:plan.id,customer:tenant}
-      }));
+      });
       const anchor=Date.parse(s.first_charge_at);
       if(!/^subscription_[a-zA-Z0-9_-]+$/.test(s.id)||!bound(s,{...row,buyer:buyer.id,instrument:card.id},plan)||
           !Number.isFinite(anchor)||!(["ACTIVE","NOT_STARTED"].includes(s.state)||(single&&s.state==="EXPIRED")))throw mismatch();
       await run("UPDATE commercial_store SET state='pending',subscription_id=?,anchor_at=? WHERE tenant_id=?",s.id,anchor,tenant);
     }catch(error){
       await run("UPDATE commercial_store SET state='review' WHERE tenant_id=? AND state='creating'",tenant);
-      throw error;
+      // Only expose a status code. Provider bodies may contain buyer data.
+      if(edgeTest&&error instanceof FinixError)throw E.conflict("Finix subscription request returned HTTP "+error.status+". Check account before continuing.");
+      if(!(error instanceof FinixError)&&error.status===409)throw error;
+      return provider(()=>{throw error;});
     }
+  }
+
+  // Only the isolated single-tester deployment can reconcile an unresolved
+  // reservation here. Read both ledgers. Any record, partial result or
+  // inaccessible ledger prevents a second submission.
+  async function review(row,plan){
+    if(!edgeTest||row.state!=="review"||row.subscription_id||row.terms_url!==terms||
+       !/^ID[a-zA-Z0-9]+$/.test(row.buyer)||!/^PI[a-zA-Z0-9]+$/.test(row.instrument)||
+       plan.id!=="developer"||plan.testCycles!==1||plan.amountMinor!==9900||plan.currency!=="USD")return null;
+    for(const [resource,lookup] of [["subscriptions",buyerSubscriptions],["transfers",buyerTransfers]]){
+      let page;
+      try{page=await lookup(client,row.buyer);}
+      catch(e){
+        const status=e instanceof FinixError?" (HTTP "+e.status+")":"";
+        return {message:"Finix could not verify "+resource+status+". Payment remains on hold."};
+      }
+      const list=page?._embedded?.[resource];
+      if(!Array.isArray(list)||list.length||page.page?.next_cursor||page._links?.next?.href)
+        return {message:"Finix "+resource+" require review. No further payment will be submitted."};
+    }
+    const elapsed=Date.now()-row.consent_at;
+    if(elapsed<300000||elapsed>7200000)return {message:"No subscription or transfer found. Checkout remains on hold."};
+    const previous=await get("SELECT 1 AS used FROM commercial_store_recovery WHERE tenant_id=?",row.tenant_id);
+    return previous?{message:"No subscription or transfer found. Review the sandbox API settings."}:
+      {message:"Finix reports no subscription or transfer for this buyer.",resume:true};
   }
 
   async function reconcile(id,lock){
@@ -202,6 +234,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     const owner=hash([c.iss,c.sub]),b=await readJson(request);
     if(single&&b?.action==="signup"&&b.planId!=="developer")throw E.unprocessable("Developer test only");
     if(b?.action==="signup")exact(b,["action","organization","planId"]);
+    else if(edgeTest&&b?.action==="resume")exact(b,["action","amountMinor","testCycles","consent","termsUrl"]);
     else if(b?.action!=="subscribe")exact(b,["action"]);
     const saved=await lock("store:"+owner,async()=>{
       const old=await ownerRow(owner);
@@ -221,7 +254,18 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       }
       const plan=JSON.parse(row.plan_json);
       const account=await get("SELECT state FROM commercial_accounts WHERE tenant_id=?",tenant);
-      if(b.action==="subscribe"){
+      if(edgeTest&&b.action==="resume"){
+        if(account.state!=="active"||b.consent!==true||b.amountMinor!==9900||b.testCycles!==1||
+           b.termsUrl!==terms||!(await review(row,plan))?.resume)throw mismatch();
+        await tx(async()=>{
+          const claim=await run("INSERT OR IGNORE INTO commercial_store_recovery(tenant_id,created_at) VALUES(?,?)",tenant,Date.now());
+          if(claim.changes!==1)throw mismatch();
+          const moved=await run("UPDATE commercial_store SET state='creating' WHERE tenant_id=? AND state='review' AND subscription_id IS NULL",tenant);
+          if(moved.changes!==1)throw mismatch();
+          await audit(actor(row.person_id),tenant,"sandbox_consent_reconfirmed",{type:"tenant",id:tenant},{plan,terms});
+        });
+        await schedule(tenant,plan,{id:row.buyer},{id:row.instrument},row);
+      }else if(b.action==="subscribe"){
         if(account.state!=="active")throw E.forbidden("Account suspended");
         await subscribe(row,c.email,b,plan);
       }else if(b.action==="cancel"&&row.state!=="canceled"){
@@ -248,7 +292,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         const person=await res.json();
         return json({tenantId:tenant,receiptId:person.governance.receiptId,identityId:person.identityId,plan:plan.id,monthlyAdmissions:plan.monthlyAdmissions});
       }
-      return json({state:row.state,email:c.email,planId:plan.id,amountMinor:plan.amountMinor,
+      return json({state:row.state,...(edgeTest&&b.action==="status"&&row.state==="review"?{review:await review(row,plan)}:{}),email:c.email,planId:plan.id,amountMinor:plan.amountMinor,
         active:!!term,testCycles:plan.testCycles,paidThrough:term?.end_at,termsUrl:terms,applicationId:application});
     });
   };
