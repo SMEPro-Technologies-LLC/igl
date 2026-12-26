@@ -1,4 +1,4 @@
-// Dedicated managed sandbox. A subscription is a schedule, never proof of payment.
+// Managed storefront. Production is available only through the dedicated live Worker. A subscription is a schedule, never proof of payment.
 import {createHmac,timingSafeEqual} from "node:crypto";
 import {adminFetch,issueKey} from "../platform/api/src/admin.js";
 import {mintToken} from "../platform/api/src/lib/auth.js";
@@ -15,14 +15,14 @@ const validTransfer=id=>/^TR[a-zA-Z0-9]+$/.test(id);
 const inline=fn=>fn(); // invoice, term and event share one outer transaction
 
 // Finix can omit _embedded for an empty transfer page. Require the
-// exact sandbox collection and filter, an explicit terminal cursor and
+// exact provider collection and filter, an explicit terminal cursor and
 // no next link before interpreting that response as an empty ledger.
-function transfers(page,path,buyer){
+function transfers(page,path,buyer,origin="https://finix.sandbox-payments-api.com"){
   if(!page||page.page?.next_cursor||page._links?.next?.href)throw mismatch();
   if(Array.isArray(page._embedded?.transfers))return page._embedded.transfers;
   if ("_embedded" in page || !page.page?.limit || page.page.next_cursor !== null || !page._links?.self?.href)throw mismatch();
   const url=new URL(page._links.self.href);
-  if(url.origin!=="https://finix.sandbox-payments-api.com"||url.pathname!==path||
+  if(url.origin!==origin||url.pathname!==path||
      (buyer&&(url.searchParams.get("buyer_identity_id")!==buyer||[...url.searchParams].length!==1)))throw mismatch();
   return [];
 }
@@ -53,13 +53,18 @@ export function period(anchor,time){
   return {cycle,start:boundary(cycle),end:boundary(cycle+1)};
 }
 
-export function createStorefront({env,db,signer,testSession,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash}){
+export function createStorefront({env,db,signer,testSession,liveStore,finix,tx,get,run,payment,invoice,audit,planFor,current,exact,hash}){
   if(!env.IGL_STOREFRONT||env.IGL_STOREFRONT==="off")return null;
   const access={ACCESS_TEAM_DOMAIN:env.IGL_STORE_ACCESS_TEAM_DOMAIN,ACCESS_AUD:env.IGL_STORE_ACCESS_AUD};
   const signingKey=secret(env,"FINIX_WEBHOOK_SIGNING_KEY");
   const edgeTest=env.IGL_STORE_TEST_MODE==="one-cycle"&&typeof testSession==="function";
-  if(env.IGL_STOREFRONT!=="sandbox"||!finix||!signingKey||(!edgeTest&&(!access.ACCESS_AUD||
-      !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(access.ACCESS_TEAM_DOMAIN)))){
+  const live=!!liveStore;
+  if(live && (env.IGL_STOREFRONT!=="live" || env.IGL_ENV!=="production" ||
+    env.IGL_COMMERCIAL_MODE!=="managed" || finix?.client?.FINIX_ENV!=="live" ||
+    env.IGL_STORE_TEST_MODE || testSession || !signingKey || finix.client.FINIX_BASE_URL ||
+    typeof liveStore.session!=="function" || typeof liveStore.provision!=="function"))throw Error("Incomplete live storefront");
+  if(!live&&(env.IGL_STOREFRONT!=="sandbox"||!finix||!signingKey||(!edgeTest&&(!access.ACCESS_AUD||
+      !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(access.ACCESS_TEAM_DOMAIN))))){
     throw Error("Storefront requires sandbox checkout, webhook signing key and dedicated Access configuration");
   }
   const {client,merchant,application,terms}=finix;
@@ -84,11 +89,15 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
     return tx(async()=>{
       if(single&&await get("SELECT tenant_id FROM commercial_accounts WHERE customer_ref=?","store:single-test"))
         throw E.conflict("Test workspace already reserved");
-      const url=new URL("http://localhost/sandbox/signup");
-      const request=new Request(url,{method:"POST",headers:{"content-type":"application/json","cf-connecting-ip":owner},
-        body:JSON.stringify({organization:b.organization.trim(),email,jurisdiction:"US"})});
-      const result=await adminFetch({request,url,env,db,signer,requestId:uuid()});
-      const {tenantId,identityId,clientId}=await result.json();
+      const sandboxSignup=async()=>{
+        const url=new URL("http://localhost/sandbox/signup");
+        const request=new Request(url,{method:"POST",headers:{"content-type":"application/json","cf-connecting-ip":owner},
+          body:JSON.stringify({organization:b.organization.trim(),email,jurisdiction:"US"})});
+        const result=await adminFetch({request,url,env,db,signer,requestId:uuid()});
+        return result.json();
+      };
+      const {tenantId,identityId,clientId}=live ?
+        await liveStore.provision(b.organization.trim(),email) : await sandboxSignup();
       // Never expose the signup key. Use a short-lived, read-only session for whoami.
       await run("UPDATE api_keys SET scopes=? WHERE id=?",JSON.stringify(["igl.read"]),clientId);
       const service=await issueKey(db,env,{tenantId,scopes:[],label:"Finix billing"});
@@ -101,7 +110,11 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
   }
 
   async function subscribe(row,email,b,plan){
-    exact(b,["action","token","planId","amountMinor","termsUrl","consent","testCycles"]);
+    exact(b,["action","token","planId","amountMinor","termsUrl","consent","testCycles",...(live?["firstName","lastName","privacyUrl"]:[])]);
+    if(live&&(!liveStore.enabled||b.privacyUrl!==liveStore.privacy||plan.testCycles!==undefined||
+      ![b.firstName,b.lastName].every(n=>typeof n==="string"&&n.trim()&&n.length<=60)||
+      !["developer","business"].includes(plan.id)||plan.currency!=="USD"||
+      plan.amountMinor!==(plan.id==="developer"?9900:49900)))throw E.unprocessable("Confirm the current monthly plan and billing name");
     if(single!==(plan.testCycles===1)||b.testCycles!==plan.testCycles||
        (single&&(plan.id!=="developer"||plan.amountMinor!==9900||plan.currency!=="USD")))
       throw E.unprocessable("Confirm the authorized sandbox cycle");
@@ -109,7 +122,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
        !/^TK[a-zA-Z0-9_-]{5,120}$/.test(b.token))throw E.unprocessable("Confirm the current price and recurring terms");
     if(row.state!=="signup")throw E.conflict("Check the existing subscription before trying again.");
     const tenant=row.tenant_id;
-    const buyer=await provider(()=>createBuyer(client,email,edgeTest));
+    const buyer=await provider(()=>live?liveStore.buyer(email,b.firstName.trim(),b.lastName.trim()):createBuyer(client,email,edgeTest));
     if(!/^ID[a-zA-Z0-9]+$/.test(buyer.id))throw mismatch();
     const card=await provider(()=>tokenizeBuyerCard(client,buyer.id,b.token));
     if(!/^PI[a-zA-Z0-9]+$/.test(card.id)||card.identity!==buyer.id||card.application!==application||
@@ -120,7 +133,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         buyer.id,card.id,Date.now(),terms,tenant);
       if(changed.changes!==1)throw mismatch();
       if(edgeTest)await run("INSERT INTO commercial_store_attempt (tenant_id,revision,denied) VALUES(?,?,0)",tenant,env.IGL_STORE_KEY_REVISION);
-      await audit(actor(row.person_id),tenant,"recurring_consent",{type:"tenant",id:tenant},{plan,terms});
+      await audit(actor(row.person_id),tenant,"recurring_consent",{type:"tenant",id:tenant},{plan,terms,...(live?{privacy:liveStore.privacy}:{})});
     });
     await schedule(tenant,plan,buyer,card,row);
   }
@@ -131,7 +144,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         amount:plan.amountMinor,currency:plan.currency,billing_interval:"MONTHLY",linked_type:"MERCHANT",linked_to:merchant,
         ...(single?{total_billing_intervals:1}:{}),
         buyer_details:{identity_id:buyer.id,instrument_id:card.id},
-        subscription_details:{collection_method:"BILL_AUTOMATICALLY",send_receipt:false,send_invoice:false},
+        subscription_details:{collection_method:"BILL_AUTOMATICALLY",send_receipt:live,send_invoice:false},
         nickname:edgeTest?"IDME Developer":"ID-ME.AI "+plan.id,tags:{app:"idme",tier:plan.id,customer:tenant}
       });
       const anchor=Date.parse(s.first_charge_at);
@@ -213,8 +226,8 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
          debit.amount!==plan.amountMinor||debit.currency!==plan.currency)throw mismatch();
       const existing=await get("SELECT invoice_id FROM commercial_store_cycles WHERE transfer_id=? AND tenant_id=?",debit.id,tenant);
       const page=await provider(()=>getTransferReversals(client,debit.id));
-      const refunds=transfers(page,"/transfers/"+debit.id+"/reversals");
-      const event=t=>({eventRef:"finix:sandbox:"+t.id,amountMinor:t.amount,currency:t.currency});
+      const refunds=transfers(page,"/transfers/"+debit.id+"/reversals",null,live?"https://finix.live-payments-api.com":undefined);
+      const event=t=>({eventRef:"finix:"+client.FINIX_ENV+":"+t.id,amountMinor:t.amount,currency:t.currency});
       const system=actor(row.service_id);
       if(refunds.length){
         const r=refunds.find(t=>t.state==="SUCCEEDED"&&t.type==="REVERSAL"&&t.parent_transfer===debit.id&&
@@ -253,12 +266,13 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
       }
       return json({received:true});
     }
-    if(!edgeTest&&!request.headers.has("cf-access-jwt-assertion"))throw E.unauthorized();
-    const {claims:c,mode}=edgeTest?await testSession(request):await requireAccess(request,access);
+    if(!live&&!edgeTest&&!request.headers.has("cf-access-jwt-assertion"))throw E.unauthorized();
+    const {claims:c,mode}=live?await liveStore.session():edgeTest?await testSession(request):await requireAccess(request,access);
     const now=Date.now()/1000;
-    if(mode!==(edgeTest?"github-test":"access")||!c?.iss||!Number.isFinite(c.exp)||c.exp<=now||c.nbf>now||!c.sub||!c.email)throw E.unauthorized();
+    if(mode!==(live?"github-live":edgeTest?"github-test":"access")||!c?.iss||!Number.isFinite(c.exp)||c.exp<=now||c.nbf>now||!c.sub||!c.email)throw E.unauthorized();
     if(single&&String(c.email).toLowerCase()!==tester)throw E.forbidden("Restricted sandbox test");
     const owner=hash([c.iss,c.sub]),b=await readJson(request);
+    if(live&&!liveStore.enabled&&["signup","subscribe"].includes(b?.action))throw E.forbidden("New subscriptions are paused.");
     if(single&&b?.action==="signup"&&b.planId!=="developer")throw E.unprocessable("Developer test only");
     if(b?.action==="signup")exact(b,["action","organization","planId"]);
     else if(edgeTest&&b?.action==="resume")exact(b,["action","amountMinor","testCycles","consent","termsUrl"]);
@@ -309,6 +323,14 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
           await run("UPDATE commercial_store SET state='canceled' WHERE tenant_id=?",tenant);
           await audit(actor(row.person_id),tenant,"renewal_stopped",{type:"subscription",id:row.subscription_id},{});
         });
+      }else if(live&&b.action==="rotate"){
+        if(account.state!=="active"||!await current(tenant))throw E.forbidden("No active subscription term");
+        return tx(async()=>{
+          await run("UPDATE api_keys SET status='revoked' WHERE tenant_id=? AND label='Workspace API'",tenant);
+          const key=await issueKey(db,env,{tenantId:tenant,identityId:row.person_id,scopes:["igl.read","igl.write","igl.execute"],label:"Workspace API",jurisdiction:"US"});
+          await audit(actor(row.person_id),tenant,"workspace_key_issued",{type:"key",id:key.id},{});
+          return json({tenantId:tenant,apiKey:key.secret,baseUrl:env.RUNTIME_LOCAL_ISSUER+"/v1"});
+        });
       }else if(!["signup","status","workspace","cancel"].includes(b.action))throw E.badRequest("Unknown action");
       row=await ownerRow(owner);
       const term=account.state==="active"?await current(tenant):null;
@@ -323,7 +345,7 @@ export function createStorefront({env,db,signer,testSession,finix,tx,get,run,pay
         return json({tenantId:tenant,receiptId:person.governance.receiptId,identityId:person.identityId,plan:plan.id,monthlyAdmissions:plan.monthlyAdmissions});
       }
       return json({state:row.state,...(edgeTest&&b.action==="status"&&row.state==="review"?{review:await review(row,plan)}:{}),email:c.email,planId:plan.id,amountMinor:plan.amountMinor,
-        active:!!term,testCycles:plan.testCycles,paidThrough:term?.end_at,termsUrl:terms,applicationId:application});
+        active:!!term,...(live?{privacyUrl:liveStore.privacy}:{}),testCycles:plan.testCycles,paidThrough:term?.end_at,termsUrl:terms,applicationId:application});
     });
   };
 }

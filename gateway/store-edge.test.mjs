@@ -130,11 +130,11 @@ assert.equal(db.prepare("SELECT count(*) n FROM commercial_store_cycles").get().
 kv.delete("session");
 for(const fields of [{id:"WHother"},{application:"APother"},{url:origin+"/wrong"},{enabled:false},
  {secret_signing_key:"other"},{enabled_events:[{entity:"transfer",types:["created"]}]}]){
-  registeredResponse={...registered,...fields};state.webhookCache=null;
+  registeredResponse={...registered,...fields};state.hooks.webhookCache=null;
   assert.equal((await (await req("/ready")).json()).webhook,false);
   await req("/v1/store/finix",{method:"POST",body:raw},503);
 }
-registeredResponse=registered;state.webhookCache=null;
+registeredResponse=registered;state.hooks.webhookCache=null;
 const check=await (await req("/ready")).json();
 assert.equal(check.webhook,true);
 assert.equal(JSON.stringify(check).includes("fixture"),false);
