@@ -171,3 +171,16 @@ broker credentials, use the approved live Finix integration, and call provisioni
 Do not allow anonymous public requests to activate paid terms or administer
 the Runtime. Enterprise cloud orchestration and live integrations are separate
 deployment work; these Compose profiles do not create external cloud accounts.
+
+## ID-ME.AI recurring checkout in the sandbox
+
+Use a separate Cloudflare Pages **preview** of platform/site. Protect /api/store with a dedicated Cloudflare Access application for test users. Set IGL_STORE_RUNTIME_ORIGIN in the preview to the sandbox HTTPS origin. The runtime verifies the signed Access assertion and creates one workspace per issuer and subject. The free console and enterprise sales form stay on the existing site.
+
+1. Configure the values required by compose.store-sandbox.yml. Use the sandbox application and merchant, approved HTTPS terms, dedicated Access audience and team domain, plus mounted sandbox secrets readable by the container user. Keep the signing key persistent. Use an isolated database and signer.
+2. Route only POST /v1/store and POST /v1/store/finix through a trusted TLS proxy to 127.0.0.1:8802. Strip cookies, preserve the Access assertion on the store route and rate-limit requests. Preserve the raw webhook body and Finix-Signature header. Register the latter endpoint for sandbox transfer created and updated events including reversals. Store its signing key in the webhook mount. Never send dashboard credentials to Pages.
+3. From deploy/standalone run `docker compose -f compose.store-sandbox.yml up -d --build`. The normal production profile keeps storefront checkout off. The optional one-time checkout origin is unnecessary here.
+4. Open /store on the preview. Select Developer or Business, sign in, enter a workspace name and consent to the monthly amount. Use only Finix test data in the hosted fields. Check the Finix dashboard for exactly one matching monthly subscription and successful debit. Confirm My account becomes active, then open the workspace and confirm a signed identity receipt appears. Replay the notification and verify the paid-through date is unchanged. Cancel renewal and confirm Finix shows CANCELED. Reconcile and reverse the test debit to check access removal.
+
+Finix schedules all charges. A successful debit confirmed through the provider API creates one paid term per UTC billing period. Failed and missing payments cannot extend access. Cancellation preserves existing paid time. A matching full reversal revokes its term. Partial refunds, duplicate debits, missed deliveries or an uncertain create response require review in Finix. Redeliver missing events after restoring service. For a stuck creating/review record, reconcile by the customer tenant tag and instrument before any new subscription. Never blindly retry a subscription POST.
+
+This sandbox exposes a governed identity check with a receipt. Customer API credential issuance, production rollout, plan changes after payment and enterprise deployment remain separate. CI uses simulated Access and Finix responses with real runtime storage and receipt signing. Run `node --test gateway/storefront.test.mjs` for the local test.

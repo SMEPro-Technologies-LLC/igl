@@ -18,6 +18,7 @@
 !platform/ops/
 !platform/ops/src/
 !platform/ops/src/finix.js
+!platform/ops/src/access.js
 !platform/ops/src/billing.js
 !gateway/openapi.json
 !deploy/

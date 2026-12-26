@@ -1,0 +1,39 @@
+# Run alone in an isolated sandbox. No production volumes, credentials or connectors.
+name: igl-store-sandbox
+services:
+  igl:
+    build:
+      context: ../..
+      dockerfile: deploy/standalone/Dockerfile
+    ports:
+      - "127.0.0.1:8802:8801"
+    volumes:
+      - store_data:/data
+    environment:
+      IGL_ENV: sandbox
+      IGL_COMMERCIAL_MODE: managed
+      IGL_FINIX_CHECKOUT: sandbox
+      IGL_STOREFRONT: sandbox
+      IGL_STORE_ACCESS_TEAM_DOMAIN: ${IGL_STORE_ACCESS_TEAM_DOMAIN:?set Access domain}
+      IGL_STORE_ACCESS_AUD: ${IGL_STORE_ACCESS_AUD:?set store audience}
+      FINIX_ENV: sandbox
+      FINIX_APPLICATION_ID: ${FINIX_APPLICATION_ID:?set sandbox application}
+      FINIX_MERCHANT_ID: ${FINIX_MERCHANT_ID:?set sandbox merchant}
+      FINIX_TERMS_URL: ${FINIX_TERMS_URL:?set approved terms}
+      FINIX_USERNAME_FILE: /run/secrets/username
+      FINIX_PASSWORD_FILE: /run/secrets/password
+      FINIX_WEBHOOK_SIGNING_KEY_FILE: /run/secrets/webhook
+      SIGNING_KEY_FILE: /run/secrets/signer
+      SIGNER_ID: igl-store-sandbox
+    secrets: [username, password, webhook, signer]
+secrets:
+  username:
+    file: ${FINIX_USERNAME_FILE:?mount sandbox username}
+  password:
+    file: ${FINIX_PASSWORD_FILE:?mount sandbox password}
+  webhook:
+    file: ${FINIX_WEBHOOK_SIGNING_KEY_FILE:?mount webhook signing key}
+  signer:
+    file: ${SIGNING_KEY_FILE:?mount dedicated sandbox Ed25519 PEM}
+volumes:
+  store_data:

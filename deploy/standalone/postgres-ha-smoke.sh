@@ -41,4 +41,6 @@ export IGL_TEST_FAILOVER_SCRIPT="$tmp/promote.sh"
 printf '#!/bin/bash\nset -euo pipefail\ndocker stop %q\ndocker exec -u postgres %q pg_ctl -D /var/lib/postgresql/data -w promote\n' "$primary" "$standby" > "$IGL_TEST_FAILOVER_SCRIPT"
 docker exec "$primary" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE igl_commercial_test"
 IGL_COMMERCIAL_TEST_POSTGRES_URL="postgresql://postgres@127.0.0.1:$(port "$primary")/igl_commercial_test" node --test gateway/commercial.test.mjs
+docker exec "$primary" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE igl_store_test"
+IGL_STORE_TEST_POSTGRES_URL="postgresql://postgres@127.0.0.1:$(port "$primary")/igl_store_test" node --test gateway/storefront.test.mjs
 node --test gateway/runtime.test.mjs

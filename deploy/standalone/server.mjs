@@ -72,7 +72,9 @@ export async function startRuntime({ env: config = process.env, dbPath = config.
       const ctx={runtimeMcp,waitUntil(promise){const p=Promise.resolve(promise);pending.add(p);p.catch(()=>console.error("Background task failed")).finally(()=>pending.delete(p));}};
       // The header selects a lock, not authority; existing authentication independently validates it.
       const tenant=["/admin/bootstrap","/sandbox/signup","/oauth/token"].includes(url.pathname)?null:request.headers.get("x-igl-tenant-id");
-      await store.requestLock(tenant?"tenant:"+tenant:"runtime-bootstrap",async()=>{
+      if(commercial.storefront && ["/v1/store","/v1/store/finix"].includes(url.pathname)){
+        response=await readiness(db,signer)?await commercial.storefront(request,store.requestLock):json({status:"not_ready"},503);
+      }else await store.requestLock(tenant?"tenant:"+tenant:"runtime-bootstrap",async()=>{
       try {
       const ready=await readiness(db,signer);
       if(!ready){response=json({status:"not_ready"},503);return;}
