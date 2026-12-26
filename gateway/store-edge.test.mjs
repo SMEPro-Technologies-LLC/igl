@@ -27,9 +27,9 @@ const storage={sql:{exec(query,...params){
  if(st.columns().length)return {toArray:()=>st.all(...args),one:()=>st.get(...args)};
  const r=st.run(...args);return {toArray:()=>[],rowsWritten:r.changes};
 }},get:k=>kv.get(k),put:(k,v)=>kv.set(k,v),delete:k=>kv.delete(k),transactionSync:f=>f(),transaction:async f=>{db.exec("BEGIN");try{const r=await f();db.exec("COMMIT");return r}catch(e){db.exec("ROLLBACK");throw e}}};
-let ready,state;
+let ready;
 const env={TEST:{get:()=>state,idFromName:n=>n},GH_CLIENT_ID:"fixture",GH_CLIENT_SECRET:"fixture",GH_TEST_ID:"25",FINIX_APPLICATION_ID:"APfixture",FINIX_MERCHANT_ID:"MUfixture",FINIX_USERNAME:"test",FINIX_PASSWORD:"fixture",IGL_STORE_TEST_EMAIL:"fixture@example.invalid"};
-state=new StoreTest({storage,blockConcurrencyWhile:f=>ready=f()},env);await ready;
+const state=new StoreTest({storage,blockConcurrencyWhile:f=>ready=f()},env);await ready;
 const origin="https://igl-store-acceptance.morning-cake-9876.workers.dev";
 let s,hookCount=0,posts=0,transfer;
 globalThis.fetch=async(url,opts)=>{
