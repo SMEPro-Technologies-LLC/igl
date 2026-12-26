@@ -17,8 +17,8 @@ test("IGL governs actual WellReporter native outbox release (isolated synthetic 
   Object.assign(env,{SIGNER_ID:signer.id,SIGNING_KEY_PEM:signer.toPem()});
   const proof=async who=>({verified:true,level:2,verified_at:new Date().toISOString(),evidence_ref:"synthetic-proof:"+who});
   const launch=()=>startRuntime({env,dbPath,port:0,test:true,proof});
-  let rt=await launch(),native,server;
-  t.after(async()=>{await rt?.close();if(server)await new Promise(resolve=>server.close(resolve));native?.close();rmSync(dir,{recursive:true,force:true});});
+  let rt=await launch();
+  t.after(async()=>{await rt?.close();rmSync(dir,{recursive:true,force:true});});
   async function call(method,path,body,key,tenant,expected,headers={}){
     const r=await fetch(rt.baseUrl+path,{method,headers:{"content-type":"application/json",...(key?{authorization:"Bearer "+key,"x-igl-tenant-id":tenant}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
     const out=await r.json();assert.equal(r.status,expected,method+" "+path+": "+JSON.stringify(out));return out;
@@ -31,14 +31,15 @@ test("IGL governs actual WellReporter native outbox release (isolated synthetic 
   const approverKey=await admin("POST","/admin/keys",{identityId:supervisor.id,scopes:["igl.execute","igl.read"]},201);
   const action="production_report.release",connectorId="wellreporter-outbox";
   await admin("POST","/v1/policies",{name:"Native outbox supervisor approval",version:"1",status:"active",effect:"conditional",rule:{actions:[action],resourceTypes:["production_report"],approvals:[{authorityType:"supervisor",identityId:supervisor.id,count:1}]}},201);
-  native=await createFixture({tenantId:tenant.tenantId,connectorId,signerId:rt.signer.id,publicKey:rt.signer.pub()});
-  server=createServer(async(req,res)=>{
+  const native=await createFixture({tenantId:tenant.tenantId,connectorId,signerId:rt.signer.id,publicKey:rt.signer.pub()});
+  const server=createServer(async(req,res)=>{
     try{
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
       const r=await native.fetch(new Request("http://localhost"+req.url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined}));
       res.writeHead(r.status,Object.fromEntries(r.headers));res.end(Buffer.from(await r.arrayBuffer()));
     }catch{res.writeHead(500);res.end();}
   });
+  t.after(async()=>{if(server.listening)await new Promise(resolve=>server.close(resolve));native.close();});
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const baseUrl="http://127.0.0.1:"+server.address().port;
   const dimensions={data_classes:["test"],action_types:["filing"],subject_regions:["US-TX"],org_regions:["US-TX"],destination_regions:["US-TX"],sectors:["energy"]};
