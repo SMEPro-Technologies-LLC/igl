@@ -275,6 +275,7 @@ export function createStorefront({env,db,signer,testSession,liveStore,finix,tx,g
     if(live&&!liveStore.enabled&&["signup","subscribe"].includes(b?.action))throw E.forbidden("New subscriptions are paused.");
     if(single&&b?.action==="signup"&&b.planId!=="developer")throw E.unprocessable("Developer test only");
     if(b?.action==="signup")exact(b,["action","organization","planId"]);
+    else if(live&&b?.action==="studio")exact(b,["action","file","approved","record"]);
     else if(edgeTest&&b?.action==="resume")exact(b,["action","amountMinor","testCycles","consent","termsUrl"]);
     else if(b?.action!=="subscribe")exact(b,["action"]);
     const saved=await lock("store:"+owner,async()=>{
@@ -323,6 +324,10 @@ export function createStorefront({env,db,signer,testSession,liveStore,finix,tx,g
           await run("UPDATE commercial_store SET state='canceled' WHERE tenant_id=?",tenant);
           await audit(actor(row.person_id),tenant,"renewal_stopped",{type:"subscription",id:row.subscription_id},{});
         });
+      }else if(live&&b.action==="studio"){
+        const term=account.state==="active"&&await current(tenant);
+        if(!term)throw E.forbidden("No active subscription term");
+        return json(await liveStore.saveCheck(tenant,row.person_id,term,b));
       }else if(live&&b.action==="rotate"){
         if(account.state!=="active"||!await current(tenant))throw E.forbidden("No active subscription term");
         return tx(async()=>{
