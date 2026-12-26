@@ -48,7 +48,7 @@ export const listPlans = (env) => listAll(env, "/subscription_plans?limit=100", 
 export const listMerchants = (env) => listAll(env, "/merchants?limit=20", "merchants", 2);
 export const listSubscriptions = (env) => listAll(env, "/subscriptions?limit=100", "subscriptions", 10);
 export const listTransfers = (env, limit = 100) => listAll(env, `/transfers?limit=${limit}`, "transfers", 3);
-export const getSubscription = (env, id) => api(env, `/subscriptions/${encodeURIComponent(id)}`);
+export const getSubscription = (env, id) => api(env, `/subscriptions/${encodeURIComponent(id)}`, {redirect:"error"});
 export const getIdentity = (env, id) => api(env, `/identities/${encodeURIComponent(id)}`);
 
 /** A monthly evergreen plan for an application tier, tagged with the application and tier so the console can find it again. */
@@ -63,7 +63,7 @@ export function createPlan(env, { merchantId, appId, tier, name, description, am
 }
 
 export async function cancelSubscription(env, id) {
-  try { return await api(env, `/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ state: "CANCELED" }) }); }
+  try { return await api(env, `/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE", redirect: "error", body: JSON.stringify({ state: "CANCELED" }) }); }
   catch (e) { if (e.status === 404 || e.status === 405 || /already|cancel/i.test(e.message)) return getSubscription(env, id); throw e; }
 }
 
@@ -101,3 +101,15 @@ export const getTransfer = (env, id) =>
   api(env, "/transfers/" + encodeURIComponent(id), { redirect: "error" });
 export const getTransferReversals = (env, id) =>
   api(env, "/transfers/" + encodeURIComponent(id) + "/reversals", { redirect: "error" });
+
+// Recurring storefront payments share the Ops API version and authentication.
+// Only a Finix.js token is accepted when creating a payment instrument.
+export const createBuyer = (env, email) => api(env, "/identities", {
+  method: "POST", redirect: "error", body: JSON.stringify({ entity: { email }, identity_roles: ["BUYER"] })
+});
+export const tokenizeBuyerCard = (env, identity, token) => api(env, "/payment_instruments", {
+  method: "POST", redirect: "error", body: JSON.stringify({ identity, type: "TOKEN", token })
+});
+export const subscribeBuyer = (env, body) => api(env, "/subscriptions", {
+  method: "POST", redirect: "error", body: JSON.stringify(body)
+});
