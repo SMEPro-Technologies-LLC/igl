@@ -42,3 +42,17 @@ node "$root/deploy/standalone/container-smoke.mjs" initial
 ready
 node "$root/deploy/standalone/container-smoke.mjs" restarted
 echo "Production-profile Compose start, bootstrap, tenant persistence, signer persistence and restart passed."
+
+# Exercise actual commercial-mode overlay against the existing persistent volume.
+export IGL_LICENSE_ISSUER_ID=ci-commercial-issuer
+export IGL_LICENSE_ISSUER_KEY_FILE="$tmp/commercial-issuer.pem"
+export IGL_DEPLOYMENT_ID=ci-private-deployment
+openssl genpkey -algorithm ED25519 -out "$IGL_LICENSE_ISSUER_KEY_FILE"
+sudo chown 1000:1000 "$IGL_LICENSE_ISSUER_KEY_FILE"
+# Validate that the customer overlay parses and that managed mode starts.
+docker compose -p "$project" -f "$root/deploy/standalone/compose.yml" -f "$root/deploy/standalone/compose.commercial-private.yml" config --quiet
+compose+=(-f "$root/deploy/standalone/compose.commercial-managed.yml")
+"${compose[@]}" config --quiet
+"${compose[@]}" up --no-build -d --force-recreate
+ready
+node "$root/deploy/standalone/container-smoke.mjs" commercial
