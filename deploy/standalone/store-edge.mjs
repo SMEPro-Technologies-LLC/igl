@@ -105,11 +105,12 @@ export class StoreTest extends DurableObject {
     await this.storage.put("session",{hash:sha256(sid),exp:Math.floor(Date.now()/1000)+7200,sub:GH_TEST_ID});
     return redirect("/store?plan=developer",cookie("sid",sid,7200));
   }
-  // A dashboard-provisioned sandbox endpoint can be checked before OAuth.
+  // Finix returns the signing key at creation. GET verifies the binding only.
   // Never fall back to creating a second webhook if the binding is invalid.
   async configuredHook(){
-    const {FINIX_WEBHOOK_ID:id,FINIX_USERNAME:user,FINIX_PASSWORD:pass,FINIX_APPLICATION_ID:app}=this.env;
-    if(!/^WH[a-zA-Z0-9]+$/.test(id)||!user||!pass||!app)return null;
+    const {id,key}=await this.storage.get("hook")||{};
+    const {FINIX_USERNAME:user,FINIX_PASSWORD:pass,FINIX_APPLICATION_ID:app}=this.env;
+    if(!key||!/^WH[a-zA-Z0-9]+$/.test(id)||!user||!pass||!app)return null;
     const cache=this.webhookCache;
     if(cache?.id===id&&cache.app===app&&cache.until>Date.now())return cache.hook;
     // Bound provider reads, including when /ready is polled during a failure.
@@ -122,17 +123,17 @@ export class StoreTest extends DurableObject {
       const wh=await res.json(),events=wh.enabled_events;
       if(wh.id!==id||wh.application!==app||wh.url!==origin+"/v1/store/finix")return fail("binding");
       if(wh.enabled!==true||wh.is_accepting_events===false)return fail("disabled");
-      if(!wh.secret_signing_key)return fail("signing_key");
+      if(wh.secret_signing_key&&!safeEqual(key,wh.secret_signing_key))return fail("signing_key");
       if(!Array.isArray(events)||events.length!==1||events[0].entity!=="transfer"||
         !Array.isArray(events[0].types)||[...events[0].types].sort().join(",")!=="created,updated")return fail("events");
-      const hook={id,key:wh.secret_signing_key};
+      const hook={id,key};
       this.webhookCache={id,app,hook,until:Date.now()+300000};
       return hook;
     }catch{return fail("unreachable");}
   }
   async hook(){
     const prior=await this.storage.get("hook");
-    if(prior)return prior;
+    if(prior)return this.configuredHook();
     if(await this.storage.get("hook-pending"))throw E.conflict("Review webhook registration in Finix.");
     const {FINIX_USERNAME:user,FINIX_PASSWORD:pass,FINIX_APPLICATION_ID:app}=this.env;
     const url=origin+"/v1/store/finix";
@@ -148,7 +149,8 @@ export class StoreTest extends DurableObject {
     if(wh.application!==app||wh.url!==url||!wh.secret_signing_key||!wh.id||wh.enabled===false)throw E.conflict("Review webhook registration.");
     const hook={id:wh.id,key:wh.secret_signing_key};
     await this.storage.put("hook",hook);
-    return hook;
+    await this.storage.delete("hook-pending");
+    return this.configuredHook();
   }
   async fetch(request){
     const result=this.tail.then(()=>this.handle(request));
@@ -158,17 +160,16 @@ export class StoreTest extends DurableObject {
   async handle(request){
     const url=new URL(request.url),p=url.pathname,e=this.env;
     const webhook=p==="/v1/store/finix";
-    const existingHook=()=>e.FINIX_WEBHOOK_ID!==undefined?this.configuredHook():this.storage.get("hook");
     if(request.method==="GET"&&p==="/ready")return json({storage:"ready",login:!!(e.GH_CLIENT_ID&&e.GH_CLIENT_SECRET&&e.GH_TEST_ID),
-      finix:!!(e.FINIX_USERNAME&&e.FINIX_PASSWORD&&e.FINIX_APPLICATION_ID&&e.FINIX_MERCHANT_ID),webhook:!!await existingHook(),
-      webhookCheck:e.FINIX_WEBHOOK_ID===undefined?"automatic":this.webhookCache?.reason||(this.webhookCache?.hook?"verified":"configuration")});
+      finix:!!(e.FINIX_USERNAME&&e.FINIX_PASSWORD&&e.FINIX_APPLICATION_ID&&e.FINIX_MERCHANT_ID),webhook:!!await this.configuredHook(),
+      webhookCheck:this.webhookCache?.reason||(this.webhookCache?.hook?"verified":"configuration")});
     if(request.method==="GET"&&["/api/store","/callback"].includes(p))return this.login(request,url);
     if(request.method!=="POST"||!(webhook||p==="/api/store"))throw E.notFound();
     const session=await this.storage.get("session");
     if(!webhook&&(!session||!e.GH_TEST_ID||session.sub!==e.GH_TEST_ID||session.exp<=Date.now()/1000||
       !safeEqual(session.hash,sha256(read(request,"sid")))))throw E.unauthorized();
     if(!e.FINIX_USERNAME||!e.FINIX_PASSWORD||!e.FINIX_APPLICATION_ID||!e.FINIX_MERCHANT_ID||!e.IGL_STORE_TEST_EMAIL)return unavailable();
-    const hook=webhook||e.FINIX_WEBHOOK_ID!==undefined?await existingHook():await this.hook();
+    const hook=webhook?await this.configuredHook():await this.hook();
     if(!hook)return unavailable();
     const env={IGL_ENV:"sandbox",FINIX_ENV:"sandbox",IGL_FINIX_CHECKOUT:"sandbox",IGL_COMMERCIAL_MODE:"managed",IGL_STOREFRONT:"sandbox",
       IGL_STORE_TEST_MODE:"one-cycle",IGL_STORE_TEST_EMAIL:e.IGL_STORE_TEST_EMAIL,FINIX_TERMS_URL:origin+"/terms",
