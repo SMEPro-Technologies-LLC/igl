@@ -18,7 +18,7 @@ async function run(fn){
   document.querySelectorAll("button").forEach(b=>b.disabled=true);
   try{await fn();}
   catch(e){
-    el("notice").textContent=e instanceof TypeError||e instanceof SyntaxError?
+    el("notice").textContent=(e instanceof TypeError || e instanceof SyntaxError) ?
       "Checkout is unavailable. Sign in through My account to check your status.":e.message;
     el("refresh").hidden=false;
     el("refresh").textContent="Check account";
@@ -26,6 +26,7 @@ async function run(fn){
 }
 function payment(data){
   const box=el("payment-form");
+  el("consent").checked=false;
   el("terms").href=data.termsUrl;
   el("agreement").hidden=false;
   el("price").textContent="$"+data.amountMinor/100+" USD every month";
@@ -35,7 +36,12 @@ function payment(data){
     loaded=true;
     const sdk=document.createElement("script");
     sdk.src="https://js.finix.com/v/2/finix.js";
-    sdk.onerror=()=>{loaded=false;el("notice").textContent="Finix could not load. Refresh the page to retry.";};
+    sdk.onerror=()=>{
+      loaded=false;
+      box.hidden=true;
+      el("consent").checked=false;
+      el("notice").textContent="Finix could not load. Check your connection and confirm again.";
+    };
     sdk.onload=()=>window.Finix.PaymentForm("payment-form","sandbox",data.applicationId,{
       paymentMethods:["card"],submitLabel:"Start monthly subscription",
       onSubmit(error,result){
@@ -43,6 +49,7 @@ function payment(data){
           el("notice").textContent="Check the test card and monthly authorization.";return;
         }
         run(async()=>{
+          el("consent").checked=false;
           box.hidden=true;
           el("agreement").hidden=true;
           el("heading").textContent="Confirming your subscription…";
