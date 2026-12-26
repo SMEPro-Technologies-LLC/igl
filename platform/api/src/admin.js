@@ -22,7 +22,7 @@ import { ROUTES, CONTRACT_VERSION } from "./routes.generated.js";
 /* Every key acts as an identity. If none is bound, a system identity is
    created for the key so that every record it writes and every audit event
    it causes names a real identity in the graph. */
-async function issueKey(db, env, { tenantId, scopes, label, identityId = null, jurisdiction = null }) {
+export async function issueKey(db, env, { tenantId, scopes, label, identityId = null, jurisdiction = null }) {
   const secret = newApiKey(env);
   const id = "key_" + randomToken(12);
   if (!identityId) {
@@ -35,7 +35,7 @@ async function issueKey(db, env, { tenantId, scopes, label, identityId = null, j
   return { id, secret, scopes, tenantId, identityId };
 }
 
-async function createTenant(db, env, { name, jurisdiction = "US", settings = {} }) {
+export async function createTenant(db, env, { name, jurisdiction = "US", settings = {} }) {
   const id = uuid();
   await db.prepare("INSERT INTO tenants (id, name, environment, jurisdiction, settings, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(id, name, env.IGL_ENV || "production", jurisdiction, JSON.stringify(settings), nowIso()).run();
   await seedPurposes(db, id);
@@ -117,6 +117,7 @@ export async function adminFetch({ request, env, ctx, db, url, signer, requestId
       return json({ tenantId, clientId: key.id, apiKey: key.secret, scopes: key.scopes }, 201);
     }
     if (path === "/admin/tenants") {
+      if (env.RUNTIME_STANDALONE && env.IGL_COMMERCIAL_MODE && env.IGL_COMMERCIAL_MODE !== "off") throw E.forbidden("Use commercial tenant provisioning in this deployment.");
       await platformOrAdmin(request, env, db, signer, url, { adminOk: false });
       validate(body, { required: ["name"], fields: { name: { type: "string", maxLength: 200 }, jurisdiction: { type: "string" }, settings: { type: "object" } } });
       const tenantId = await createTenant(db, env, body);
