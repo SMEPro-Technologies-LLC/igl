@@ -63,6 +63,8 @@ function payment(data){
 }
 function render(d){
   for(const id of ["signup","agreement","payment-form","open","refresh","cancel","workspace"])el(id).hidden=true;
+  el("refresh").onclick=refresh;
+  el("refresh").textContent="Check account";
   const name=names[d.planId||choice],title=el("heading"),detail=el("detail");
   const step=s=>el("step").textContent="Sandbox · "+s;
   if(d.state==="new"||(d.state==="signup"&&names[choice]&&choice!==d.planId)){
@@ -94,7 +96,15 @@ function render(d){
     title.textContent="Renewal canceled.";detail.textContent="There is no active paid term.";
   }else if(["creating","review"].includes(d.state)){
     title.textContent="We’re checking your subscription.";
-    detail.textContent="Please contact billing help before trying another payment.";
+    detail.textContent=d.review?.message||"Please contact billing help before trying another payment.";
+    if(d.review?.resume&&d.testCycles===1&&d.amountMinor===9900){
+      el("refresh").textContent="Continue $99 test with saved test card";
+      el("refresh").onclick=()=>{
+        if(!confirm("Authorize the same $99 USD sandbox order for one month with no renewal?"))return;
+        el("refresh").onclick=refresh;
+        run(async()=>render(await send("resume",{amountMinor:9900,testCycles:1,termsUrl:d.termsUrl,consent:true})));
+      };
+    }
     el("refresh").hidden=false;
   }else{
     title.textContent="Waiting for a verified payment.";
