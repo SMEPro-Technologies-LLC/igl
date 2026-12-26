@@ -57,3 +57,21 @@ test("the next alarm survives errors and the failed slot is not duplicated", asy
   await f.fire();
   assert.equal((await f.status()).result, "partial");
 });
+
+test("initial rollout checks an unconfirmed failure once, then preserves the next slot under D1 quota", async t => {
+  const f = fixture(t);
+  t.mock.method(console,"error",()=>{});
+  const slot = Date.parse("2026-12-26T23:17:00Z");
+  await f.clock.store.put("last",{slot,result:"failed"});
+  await f.clock.store.setAlarm(slot + 3600000);
+  f.clock.run = async () => { throw Error("D1_ERROR: daily row read limit"); };
+  const first=await f.status();
+  assert.equal(first.result,"checking");
+  f.advance(500);
+  assert.deepEqual(await f.status(),first);
+  await f.fire();
+  const status=await f.status();
+  assert.equal(status.result,"database_quota");
+  assert.equal(status.next,"2026-12-27T00:17:00.000Z");
+  assert.deepEqual(await f.status(),status);
+});
